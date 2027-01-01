@@ -56,7 +56,14 @@ func BuildProcessQueueContext(
 		configBuilder = configBuilder.WithConfigurationFields(configFields)
 	}
 
-	config, err := configBuilder.Build(node.Configuration.Data())
+	var config map[string]any
+	err = configuration.RejectKeepMarkers(node.NodeID, node.Configuration.Data())
+	if err == nil {
+		config, err = configBuilder.Build(node.Configuration.Data())
+	}
+	if err == nil {
+		err = configuration.RejectKeepMarkers(node.NodeID, config)
+	}
 	if err != nil {
 		var busy *models.CodexConnectionBusyError
 		if errors.As(err, &busy) {

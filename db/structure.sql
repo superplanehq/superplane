@@ -1515,6 +1515,20 @@ CREATE TABLE public.files (
 
 
 --
+-- Name: github_app_manifest_attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.github_app_manifest_attempts (
+    integration_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    creation_state text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    claim_token uuid,
+    claim_until timestamp with time zone
+);
+
+
+--
 -- Name: group_metadata; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3958,6 +3972,14 @@ ALTER TABLE ONLY public.files
 
 ALTER TABLE ONLY public.files
     ADD CONSTRAINT files_storage_key_key UNIQUE (storage_key);
+
+
+--
+-- Name: github_app_manifest_attempts github_app_manifest_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_app_manifest_attempts
+    ADD CONSTRAINT github_app_manifest_attempts_pkey PRIMARY KEY (integration_id);
 
 
 --
@@ -7941,6 +7963,14 @@ ALTER TABLE ONLY public.workflow_runs
 
 
 --
+-- Name: github_app_manifest_attempts github_app_manifest_attempts_integration_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_app_manifest_attempts
+    ADD CONSTRAINT github_app_manifest_attempts_integration_id_fkey FOREIGN KEY (integration_id) REFERENCES public.app_installations(id) ON DELETE CASCADE;
+
+
+--
 -- Name: hosted_usage_alerts hosted_usage_alerts_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8836,7 +8866,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261228220018	f
+20261231220018	f
 \.
 
 

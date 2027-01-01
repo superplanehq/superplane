@@ -88,14 +88,14 @@ describe("MobileBoardHeader", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("preserves Velocity when switching and hides creation without permission", async () => {
+  it("preserves Metrics when switching and hides creation without permission", async () => {
     permissions.create = false;
     const user = userEvent.setup();
-    renderHeader(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/velocity`);
+    renderHeader(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/metrics`);
     await user.click(screen.getByRole("button", { name: /Switch workspace,/ }));
     expect(screen.queryByRole("button", { name: "Create workspace" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Engineering" }));
-    expect(screen.getByTestId("location")).toHaveTextContent("/org-1/workspaces/eng-abcd1234/velocity");
+    expect(screen.getByTestId("location")).toHaveTextContent("/org-1/workspaces/eng-abcd1234/metrics");
   });
 
   it("opens workspace creation from the sheet", async () => {

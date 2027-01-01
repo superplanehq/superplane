@@ -27,9 +27,7 @@
                 "spec": {
                     "request": {
                         "method": "get",
-                        "url": "https://api.example.com/health",
-                        "headers": [],
-                        "queryParameters": [],
+                        "url": "https://api.example.com",
                         "redirects": "follow",
                         "tls": {
                             "allowInsecure": false
@@ -43,8 +41,7 @@
                             {
                                 "kind": "status_code",
                                 "spec": {
-                                    "operator": "is",
-                                    "value": "200"
+                                    "operator": "is"
                                 }
                             }
                         ],

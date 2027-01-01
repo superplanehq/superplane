@@ -52,16 +52,7 @@ export function factoryPublicBoardPath(organizationId: string, factoryKey: strin
   return `${factoryDetailPath(organizationId, factoryKey)}/lines/${lineId}`;
 }
 
-const WORKSPACE_PAGES_TO_KEEP = [
-  "/more",
-  "/settings",
-  "/velocity",
-  "/metrics",
-  "/agent",
-  "/overview",
-  "/missions",
-  "/wiki",
-];
+const WORKSPACE_PAGES_TO_KEEP = ["/more", "/settings", "/metrics", "/agent", "/overview", "/missions", "/wiki"];
 const WORKSPACE_LIST_PAGES_TO_KEEP = ["/work-orders", "/automations"];
 
 function workspacePageToKeep(pathnameRest: string): boolean {
@@ -72,7 +63,7 @@ function workspacePageToKeep(pathnameRest: string): boolean {
 }
 
 /**
- * Path after a workspace switch. Keeps settings, Agent, Velocity, and other
+ * Path after a workspace switch. Keeps settings, Agent, Metrics, and other
  * pages that exist in every workspace. A line board, task, or app URL opens
  * the new workspace home — those identifiers belong to one workspace.
  */
@@ -607,10 +598,6 @@ export function factoryMissionsPath(organizationId: string, factoryKey: string) 
 
 export function factoryWikiPath(organizationId: string, factoryKey: string) {
   return `${factoryDetailPath(organizationId, factoryKey)}/wiki`;
-}
-
-export function factoryVelocityPath(organizationId: string, factoryKey: string) {
-  return `${factoryDetailPath(organizationId, factoryKey)}/velocity`;
 }
 
 export function factoryMetricsPath(organizationId: string, factoryKey: string) {

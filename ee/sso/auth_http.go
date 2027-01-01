@@ -283,11 +283,9 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		s.failLogin(w, r, core.CodeFailed, "callback", conn)
 		return
 	}
-	var existing *core.ExistingSession
+	var existing *authentication.AccountSession
 	if session, err := authentication.AccountSessionFromRequest(r, s.Signer); err == nil {
-		if accountID, err := uuid.Parse(session.AccountID); err == nil {
-			existing = &core.ExistingSession{AccountID: accountID, SessionStart: session.SessionStart, SSO: session.SSO}
-		}
+		existing = &session
 	}
 	result, err := s.pipeline().SignIn(r.Context(), conn, *identity, state.Redirect, existing)
 	if err != nil {
@@ -308,7 +306,7 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		s.failLogin(w, r, code, reason, conn)
 		return
 	}
-	if err := authentication.IssueAccountSessionWithClaims(w, r, s.Signer, result.AccountID, result.SessionStart, map[string]string{
+	if err := authentication.IssueAccountSessionWithClaims(w, r, s.Signer, result.Account, result.SessionStart, map[string]string{
 		authentication.SSOSessionClaim: result.SSOClaim,
 	}); err != nil {
 		s.failLogin(w, r, core.CodeFailed, "session", conn)

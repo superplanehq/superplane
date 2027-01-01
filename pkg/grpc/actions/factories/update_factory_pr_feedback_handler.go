@@ -60,7 +60,7 @@ func UpdateFactoryPRFeedbackHandler(
 		if name == "" {
 			return nil, factoryErrorToStatus(invalidArgument("handler name cannot be empty"), "failed to update factory PR feedback handler")
 		}
-		if _, err := canvases.UpdateCanvas(ctx, db, canvas, &name, nil); err != nil {
+		if _, err := canvases.UpdateCanvas(ctx, db, canvas, &name, nil, deps.Registry); err != nil {
 			return nil, err
 		}
 	}
@@ -167,6 +167,9 @@ func applyPRFeedbackSettings(
 					configuration["ignoreBots"] = updated.IgnoreBots
 					configuration["allowedBots"] = allowedBotsNodeValue(updated.AllowedBots)
 					configuration["addressAllBots"] = updated.AddressAllBots
+					if nodes[i].ID == graph.ReviewTriggerNodeID && graph.ReplyTriggerNodeID != "" {
+						configuration["commentScope"] = prFeedbackCommentScopeTopLevel
+					}
 				}
 				nodes[i].Configuration = configuration
 				continue
@@ -194,6 +197,7 @@ func applyPRFeedbackSettings(
 				configuration["environmentFrom"] = runnerEnvironmentFrom
 				if !graph.isChecks() {
 					refreshDiscussionRunnerPrompt(configuration, prFeedbackBuildRequest{
+						PublishCheck:         updated.PublishCheck,
 						Mention:              updated.Mention,
 						AddressAllBots:       updated.AddressAllBots,
 						FixSuperPlaneReviews: updated.FixSuperPlaneReviews && nodes[i].ID == reviewFlow.RunnerNodeID,

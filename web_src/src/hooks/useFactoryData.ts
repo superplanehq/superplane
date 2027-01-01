@@ -106,6 +106,8 @@ export const factoryQueryKeys = {
     ["factories", organizationId, factoryId, "task-labels"] as const,
   list: (organizationId: string) => ["factories", organizationId] as const,
   detail: (organizationId: string, factoryId: string) => ["factories", organizationId, factoryId] as const,
+  metrics: (organizationId: string, factoryId: string) =>
+    [...factoryQueryKeys.detail(organizationId, factoryId), "metrics"] as const,
   workOrders: (organizationId: string, factoryId: string) =>
     ["factories", organizationId, factoryId, "work-orders"] as const,
   historicalWorkOrders: historicalWorkOrdersKey,
@@ -128,33 +130,6 @@ export const factoryQueryKeys = {
   apps: (organizationId: string, factoryId: string) => ["factories", organizationId, factoryId, "apps"] as const,
   configurationSource: (organizationId: string, factoryId: string) =>
     ["factory-configuration-source", organizationId, factoryId] as const,
-  velocity: (
-    organizationId: string,
-    factoryId: string,
-    params: {
-      periodDays: number;
-      repository: string;
-      peopleSort: string;
-      peopleSortDirection: string;
-      peopleOffset: number;
-      peoplePageSize: number;
-    },
-  ) =>
-    [
-      "factories",
-      organizationId,
-      factoryId,
-      "velocity",
-      params.periodDays,
-      params.repository,
-      params.peopleSort,
-      params.peopleSortDirection,
-      params.peopleOffset,
-      params.peoplePageSize,
-    ] as const,
-  /** Every period and repository of one workspace, for refreshing after a sync. */
-  velocityAll: (organizationId: string, factoryId: string) =>
-    ["factories", organizationId, factoryId, "velocity"] as const,
 };
 
 function factoryListKey(organizationId: string) {

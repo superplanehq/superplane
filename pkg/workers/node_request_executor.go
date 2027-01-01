@@ -11,6 +11,7 @@ import (
 
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -278,6 +279,10 @@ func (e *NodeRequestExecutor) invokeNodeHook(logger *log.Entry, tx *gorm.DB, req
 }
 
 func (e *NodeRequestExecutor) invokeTriggerHook(logger *log.Entry, tx *gorm.DB, request *models.CanvasNodeRequest, node *models.CanvasNode, onNewEvents func([]models.CanvasEvent)) error {
+	if err := configuration.RejectKeepMarkers(node.NodeID, node.Configuration.Data()); err != nil {
+		logger.Error(err)
+		return request.Complete(tx)
+	}
 	nodeRef := node.Ref.Data()
 	if nodeRef.Trigger == nil {
 		return fmt.Errorf("node %s is not a trigger", node.NodeID)
@@ -302,6 +307,10 @@ func (e *NodeRequestExecutor) invokeTriggerHook(logger *log.Entry, tx *gorm.DB, 
 		Build(contexts.WithoutRunTitleConfiguration(node.Configuration.Data()))
 	if err != nil {
 		return fmt.Errorf("failed to resolve trigger configuration: %w", err)
+	}
+	if err := configuration.RejectKeepMarkers(node.NodeID, resolvedConfiguration); err != nil {
+		logger.Error(err)
+		return request.Complete(tx)
 	}
 
 	hookCtx := core.TriggerHookContext{
@@ -365,7 +374,7 @@ func (e *NodeRequestExecutor) invokeNodeComponentHook(logger *log.Entry, tx *gor
 	}
 
 	componentName := nodeRef.Component.Name
-	configuration := node.Configuration.Data()
+	values := node.Configuration.Data()
 	if request.ExecutionID != nil {
 		execution, err := models.FindNodeExecutionInTransaction(tx, request.WorkflowID, *request.ExecutionID)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -374,11 +383,15 @@ func (e *NodeRequestExecutor) invokeNodeComponentHook(logger *log.Entry, tx *gor
 		if execution != nil {
 			if frozen := execution.FrozenComponentName(); frozen != "" {
 				componentName = frozen
-				configuration = execution.Configuration.Data()
+				values = execution.Configuration.Data()
 			}
 		}
 	}
 
+	if err := configuration.RejectKeepMarkers(node.NodeID, values); err != nil {
+		logger.Error(err)
+		return request.Complete(tx)
+	}
 	hookProvider, err := executionActionHook(e.registry, componentName, spec.InvokeAction.ActionName)
 	if err != nil {
 		return fmt.Errorf("failed to find hook: %v", err)
@@ -388,7 +401,7 @@ func (e *NodeRequestExecutor) invokeNodeComponentHook(logger *log.Entry, tx *gor
 	network := e.registry.HTTPContextInTransaction(tx)
 	hookCtx := core.ActionHookContext{
 		Name:          spec.InvokeAction.ActionName,
-		Configuration: configuration,
+		Configuration: values,
 		Parameters:    spec.InvokeAction.Parameters,
 		Logger:        logger,
 		HTTP:          network,
@@ -469,6 +482,12 @@ func (e *NodeRequestExecutor) invokeExecutionComponentHook(
 	onFileBindCleanup func(contexts.FileBindCleanup),
 	onProductAnalytics func(productanalytics.Event),
 ) error {
+	if err := configuration.RejectKeepMarkers(execution.NodeID, execution.Configuration.Data()); err != nil {
+		if err := failNodeExecution(tx, contexts.NewExecutionStateContext(tx, execution, onNewEvents), execution.RunID, err); err != nil {
+			return err
+		}
+		return request.Complete(tx)
+	}
 	node, err := models.FindUnscopedCanvasNode(tx, execution.WorkflowID, execution.NodeID)
 	if err != nil {
 		return fmt.Errorf("failed to find node: %w", err)

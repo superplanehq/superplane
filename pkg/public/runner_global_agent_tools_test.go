@@ -15,7 +15,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/blob"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -413,7 +412,6 @@ func TestRunnerPlanningRunAttachesArtifactsToTheDraft(t *testing.T) {
 	assert.Contains(t, checks[0].Summary, "[REDACTED]")
 	assert.NotContains(t, checks[0].Summary, "fixture-provider-credential")
 
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
 	labeler := runnerTokenWithScopes(t, token, runner.ScopeTaskLabelsWrite)
 	rec = runnerRequest(t, server, http.MethodPatch, labeler, "/api/v1/runner/task/labels", `{"add":["fixture-provider-credential"]}`)
 	assert.NotContains(t, rec.Body.String(), "fixture-provider-credential")

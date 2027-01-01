@@ -5,7 +5,7 @@ import type {
   OrganizationsIntegration,
 } from "@/api-client";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useState, useRef } from "react";
+import { useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { AutoCompleteInput } from "@/components/AutoCompleteInput/AutoCompleteInput";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,6 +29,8 @@ import {
   enabledAgentResourceTools,
 } from "@/pages/factories/pages/PlanningReviewDisabledTools";
 import { useParams } from "react-router";
+import { replaceEqualDeep } from "@tanstack/react-query";
+import { SettingsSaveContext } from "./SettingsSaveContext";
 
 const REQUIRED_FIELD_BADGE_CLASS =
   "ml-2 inline-flex items-center rounded border border-orange-300 px-1 py-0.5 text-[10px] uppercase tracking-wide leading-none text-orange-500 bg-orange-50";
@@ -141,8 +143,24 @@ function buildAutosaveSnapshot(
   });
 }
 
+function reconcileConfiguration(
+  current: Record<string, unknown>,
+  previous: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+): Record<string, unknown> {
+  if (replaceEqualDeep(previous, current) === previous) return incoming;
+
+  const next = { ...incoming };
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(current)])) {
+    if (replaceEqualDeep(previous[key], current[key]) === previous[key]) continue;
+    if (Object.prototype.hasOwnProperty.call(current, key)) next[key] = current[key];
+    else delete next[key];
+  }
+  return next;
+}
+
 export function SettingsTab({
-  nodeId: _nodeId,
+  nodeId,
   nodeName,
   nodeLabel: _nodeLabel,
   configuration,
@@ -191,12 +209,14 @@ export function SettingsTab({
     () => concurrencyDraftToSpec(concurrencyDraft, concurrencyMaxOnly),
     [concurrencyDraft, concurrencyMaxOnly],
   );
-  const savingRef = useRef(false);
+  const settingsSave = useContext(SettingsSaveContext);
+  const editedSensitiveInputRef = useRef<HTMLElement | null>(null);
+  const savingRef = useRef<Promise<void> | null>(null);
   const autosaveTimerRef = useRef<number | null>(null);
   const autosaveBaselineSnapshotRef = useRef(
     buildAutosaveSnapshot(configuration || {}, nodeName, integrationRef, concurrency),
   );
-  const pendingAutosaveSnapshotRef = useRef<string | null>(null);
+  const lastConfigurationRef = useRef({ nodeId, configuration, nodeName });
   // Use autocompleteExampleObj directly - current node is already filtered out
   const resolvedAutocompleteExampleObj = autocompleteExampleObj;
 
@@ -268,15 +288,19 @@ export function SettingsTab({
     }
 
     const filteredConfig = filterVisibleFields(newConfig);
+    const previous = lastConfigurationRef.current;
+    lastConfigurationRef.current = { nodeId, configuration: filteredConfig, nodeName };
     autosaveBaselineSnapshotRef.current = buildAutosaveSnapshot(filteredConfig, nodeName, integrationRef, concurrency);
-    pendingAutosaveSnapshotRef.current = null;
-    setNodeConfiguration(filteredConfig);
-    setCurrentNodeName(nodeName);
+    const sameNode = nodeId !== undefined && nodeId === previous.nodeId;
+    setNodeConfiguration((current) =>
+      sameNode ? reconcileConfiguration(current, previous.configuration, filteredConfig) : filteredConfig,
+    );
+    setCurrentNodeName((current) => (sameNode && current !== previous.nodeName ? current : nodeName));
     setSelectedIntegration(integrationRef);
     setConcurrencyDraft(concurrencyDraftFromSpec(concurrency));
     setValidationErrors(new Set());
     setShowValidation(false);
-  }, [configuration, nodeName, defaultValuesWithoutToggles, filterVisibleFields, integrationRef, concurrency]);
+  }, [configuration, nodeId, nodeName, defaultValuesWithoutToggles, filterVisibleFields, integrationRef, concurrency]);
 
   // Auto-select the first installation if none is selected or selection is invalid
   useEffect(() => {
@@ -344,36 +368,16 @@ export function SettingsTab({
     ].includes(fieldType);
   }, []);
 
-  const updateAutosaveBaseline = useCallback((snapshot: string) => {
-    autosaveBaselineSnapshotRef.current = snapshot;
-    pendingAutosaveSnapshotRef.current = null;
-  }, []);
+  const snapshot = buildAutosaveSnapshot(nodeConfiguration, currentNodeName, selectedIntegration, concurrencySpec);
+  const hasPendingSettings =
+    !isReadOnly && currentNodeName.trim() !== "" && snapshot !== autosaveBaselineSnapshotRef.current;
 
-  const queuePendingAutosave = useCallback((snapshot: string) => {
-    pendingAutosaveSnapshotRef.current = snapshot;
-  }, []);
-
-  const flushPendingAutosave = useCallback(() => {
-    const pendingSnapshot = pendingAutosaveSnapshotRef.current;
-    if (!pendingSnapshot || pendingSnapshot === autosaveBaselineSnapshotRef.current) {
-      pendingAutosaveSnapshotRef.current = null;
-      return;
-    }
-
-    pendingAutosaveSnapshotRef.current = null;
-    window.setTimeout(() => {
-      void handleSaveRef.current();
-    }, 0);
-  }, []);
-
-  const handleSave = useCallback(async () => {
+  const handleSave = useCallback(() => {
     if (isReadOnly) {
       return;
     }
 
-    const snapshot = buildAutosaveSnapshot(nodeConfiguration, currentNodeName, selectedIntegration, concurrencySpec);
     if (snapshot === autosaveBaselineSnapshotRef.current) {
-      pendingAutosaveSnapshotRef.current = null;
       return;
     }
 
@@ -382,54 +386,93 @@ export function SettingsTab({
       return;
     }
 
-    if (savingRef.current) {
-      queuePendingAutosave(snapshot);
-      return;
-    }
-
+    const previousSnapshot = autosaveBaselineSnapshotRef.current;
+    autosaveBaselineSnapshotRef.current = snapshot;
+    lastConfigurationRef.current = { nodeId, configuration: nodeConfiguration, nodeName: currentNodeName };
     const result = onSave(nodeConfiguration, currentNodeName, selectedIntegration, concurrencySpec);
     if (!(result instanceof Promise)) {
-      updateAutosaveBaseline(snapshot);
       return;
     }
 
-    savingRef.current = true;
-    try {
-      await result;
-      updateAutosaveBaseline(snapshot);
-    } finally {
-      savingRef.current = false;
-      flushPendingAutosave();
-    }
+    savingRef.current = result
+      .catch((error: unknown) => {
+        if (autosaveBaselineSnapshotRef.current === snapshot) autosaveBaselineSnapshotRef.current = previousSnapshot;
+        throw error;
+      })
+      .finally(() => {
+        savingRef.current = null;
+      });
+    return savingRef.current;
   }, [
     isReadOnly,
+    snapshot,
     validateNow,
+    nodeId,
     currentNodeName,
     selectedIntegration,
     nodeConfiguration,
     concurrencySpec,
     onSave,
-    queuePendingAutosave,
-    updateAutosaveBaseline,
-    flushPendingAutosave,
   ]);
 
   const handleSaveRef = useRef(handleSave);
   handleSaveRef.current = handleSave;
+
+  const saveWhenReady = useCallback(async (canSave: () => boolean) => {
+    while (savingRef.current) {
+      await savingRef.current;
+    }
+    if (canSave()) await handleSaveRef.current();
+  }, []);
+
+  const clearAutosaveTimer = useCallback(() => {
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+  }, []);
+
+  const flushSave = useCallback(() => {
+    clearAutosaveTimer();
+    return saveWhenReady(() => true);
+  }, [clearAutosaveTimer, saveWhenReady]);
+
+  const autosave = useCallback(() => {
+    void saveWhenReady(() => {
+      // Settings save as one snapshot. A save response can replace a partial credential with a marker.
+      const input = editedSensitiveInputRef.current;
+      return !input || input.ownerDocument.activeElement !== input;
+    });
+  }, [saveWhenReady]);
+
+  const setHasPendingSettings = settingsSave?.setHasPendingSettings;
+  useImperativeHandle(
+    settingsSave?.saveRef,
+    () => ({
+      flush: flushSave,
+      discard: () => {
+        clearAutosaveTimer();
+        autosaveBaselineSnapshotRef.current = snapshot;
+      },
+    }),
+    [clearAutosaveTimer, flushSave, snapshot],
+  );
+  useEffect(() => {
+    setHasPendingSettings?.(hasPendingSettings);
+    return () => setHasPendingSettings?.(false);
+  }, [hasPendingSettings, setHasPendingSettings]);
 
   const requestAutosave = useCallback(() => {
     if (isReadOnly) {
       return;
     }
 
-    if (autosaveTimerRef.current !== null) {
-      window.clearTimeout(autosaveTimerRef.current);
-    }
+    clearAutosaveTimer();
     autosaveTimerRef.current = window.setTimeout(() => {
       autosaveTimerRef.current = null;
-      void handleSaveRef.current();
+      autosave();
     }, 300);
-  }, [isReadOnly]);
+  }, [autosave, clearAutosaveTimer, isReadOnly]);
 
   // Flush unsaved changes on unmount (e.g. when user switches away from the Settings tab)
   useEffect(() => {
@@ -437,43 +480,22 @@ export function SettingsTab({
       if (isReadOnly) {
         return;
       }
-      if (autosaveTimerRef.current !== null) {
-        window.clearTimeout(autosaveTimerRef.current);
-        autosaveTimerRef.current = null;
-      }
-      void handleSaveRef.current();
+      void flushSave();
     };
-  }, [isReadOnly]);
+  }, [flushSave, isReadOnly]);
 
   useEffect(() => {
-    return () => {
-      if (autosaveTimerRef.current !== null) {
-        window.clearTimeout(autosaveTimerRef.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (isReadOnly) {
-      return;
-    }
-    const snapshot = buildAutosaveSnapshot(nodeConfiguration, currentNodeName, selectedIntegration, concurrencySpec);
-    if (snapshot === autosaveBaselineSnapshotRef.current) {
-      return;
-    }
-    if (currentNodeName.trim() === "") {
+    if (!hasPendingSettings) {
       return;
     }
 
     // Safety net for flows that do not blur inputs (e.g. scripted E2E interactions).
-    const fallbackTimer = window.setTimeout(() => {
-      void handleSaveRef.current();
-    }, 1200);
+    const fallbackTimer = window.setTimeout(autosave, 1200);
 
     return () => {
       window.clearTimeout(fallbackTimer);
     };
-  }, [isReadOnly, nodeConfiguration, currentNodeName, selectedIntegration, concurrencySpec]);
+  }, [autosave, hasPendingSettings, snapshot]);
 
   const configurationDisplayModel = useMemo(
     () =>
@@ -507,6 +529,7 @@ export function SettingsTab({
         key={fieldName}
         field={field}
         value={nodeConfiguration[fieldName]}
+        persistedValue={{ value: configuration[fieldName] }}
         onChange={(value) => {
           const previousValue = nodeConfiguration[fieldName];
           setNodeConfiguration((previousConfiguration) => {
@@ -574,6 +597,16 @@ export function SettingsTab({
     <div
       className={scrollClassName}
       style={scrollStyle}
+      onChangeCapture={(event) => {
+        const target = event.target;
+        if (
+          target instanceof HTMLElement &&
+          target.matches("input, textarea") &&
+          target.closest("[data-sensitive-field]")
+        ) {
+          editedSensitiveInputRef.current = target;
+        }
+      }}
       onBlurCapture={(event) => {
         const target = event.target as HTMLElement | null;
         if (!target) {
@@ -728,19 +761,31 @@ export function SettingsTab({
                   <>
                     <p className="py-2 text-xs text-gray-500">Connection</p>
                     {(() => {
-                      const hasIntegrationError =
-                        selectedIntegrationFull.status?.state === "error" &&
-                        !!selectedIntegrationFull.status?.stateDescription;
+                      const { state, stateDescription } = selectedIntegrationFull.status ?? {};
+                      const integrationId = selectedIntegrationFull.metadata?.id;
+                      const isError = state === "error";
+                      const { cardClass, badgeClass } =
+                        state === "ready"
+                          ? {
+                              cardClass: "bg-green-100 dark:bg-green-950/30",
+                              badgeClass:
+                                "border border-green-950/15 bg-green-100 text-green-800 dark:border-green-950/15 dark:bg-green-900/30 dark:text-green-400",
+                            }
+                          : isError
+                            ? {
+                                cardClass: "bg-red-100 dark:bg-red-950/30",
+                                badgeClass:
+                                  "border border-red-950/15 bg-red-100 text-red-800 dark:border-red-950/15 dark:bg-red-900/30 dark:text-red-400",
+                              }
+                            : {
+                                cardClass: "bg-orange-100 dark:bg-orange-950/30",
+                                badgeClass:
+                                  "border border-orange-950/15 bg-orange-100 text-yellow-800 dark:border-orange-950/15 dark:bg-orange-950/30 dark:text-yellow-400",
+                              };
 
                       const integrationStatusCard = (
                         <div
-                          className={`border border-gray-300 dark:border-gray-700 rounded-md bg-stripe-diagonal p-3 flex items-center justify-between gap-4 ${
-                            selectedIntegrationFull.status?.state === "ready"
-                              ? "bg-green-100 dark:bg-green-950/30"
-                              : selectedIntegrationFull.status?.state === "error"
-                                ? "bg-red-100 dark:bg-red-950/30"
-                                : "bg-orange-100 dark:bg-orange-950/30"
-                          }`}
+                          className={`border border-gray-300 dark:border-gray-700 rounded-md bg-stripe-diagonal p-3 flex items-center justify-between gap-4 ${cardClass}`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <IntegrationIcon
@@ -759,25 +804,16 @@ export function SettingsTab({
                           </div>
                           <div className="flex items-center gap-2 flex-shrink-0">
                             <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-                                selectedIntegrationFull.status?.state === "ready"
-                                  ? "border border-green-950/15 bg-green-100 text-green-800 dark:border-green-950/15 dark:bg-green-900/30 dark:text-green-400"
-                                  : selectedIntegrationFull.status?.state === "error"
-                                    ? "border border-red-950/15 bg-red-100 text-red-800 dark:border-red-950/15 dark:bg-red-900/30 dark:text-red-400"
-                                    : "border border-orange-950/15 bg-orange-100 text-yellow-800 dark:border-orange-950/15 dark:bg-orange-950/30 dark:text-yellow-400"
-                              }`}
+                              className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${badgeClass}`}
                             >
-                              {selectedIntegrationFull.status?.state
-                                ? selectedIntegrationFull.status.state.charAt(0).toUpperCase() +
-                                  selectedIntegrationFull.status.state.slice(1)
-                                : "Unknown"}
+                              {state ? state.charAt(0).toUpperCase() + state.slice(1) : "Unknown"}
                             </span>
-                            {selectedIntegrationFull.metadata?.id && onOpenConfigureIntegrationDialog && (
+                            {integrationId && onOpenConfigureIntegrationDialog && (
                               <Button
                                 variant="outline"
                                 size="sm"
                                 className="text-sm py-1.5"
-                                onClick={() => onOpenConfigureIntegrationDialog(selectedIntegrationFull.metadata!.id!)}
+                                onClick={() => onOpenConfigureIntegrationDialog(integrationId)}
                                 disabled={!allowUpdateIntegrations}
                               >
                                 Configure...
@@ -787,12 +823,9 @@ export function SettingsTab({
                         </div>
                       );
 
-                      if (hasIntegrationError) {
+                      if (isError && stateDescription) {
                         return (
-                          <SimpleTooltip
-                            content={selectedIntegrationFull.status?.stateDescription || ""}
-                            interactive={true}
-                          >
+                          <SimpleTooltip content={stateDescription} interactive={true}>
                             {integrationStatusCard}
                           </SimpleTooltip>
                         );

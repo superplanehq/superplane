@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="102" height="28" role="img" aria-label="Retrigger">
+  <rect width="102" height="28" rx="5" fill="#535366"/>
+  <path fill="none" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M12 12a6 6 0 0 1 10-2l1 1m0-4v4h-4m4 5a6 6 0 0 1-10 2l-1-1m0 4v-4h4"/>
+  <text x="32" y="19" font-family="Arial, sans-serif" font-size="14" fill="white">Retrigger</text>
+</svg>

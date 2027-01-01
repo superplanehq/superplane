@@ -28,7 +28,7 @@ type Runtime struct {
 	BaseURL string
 }
 
-func Tools(labelsEnabled bool) []Tool {
+func Tools() []Tool {
 	tools := []Tool{
 		{
 			Name:        "list_workspaces",
@@ -224,14 +224,7 @@ func Tools(labelsEnabled bool) []Tool {
 			},
 		},
 	}
-	if !labelsEnabled {
-		tools = slices.DeleteFunc(tools, func(tool Tool) bool { return taskLabelTool(tool.Name) })
-	}
 	for i := range tools {
-		if !labelsEnabled {
-			properties, _ := tools[i].InputSchema["properties"].(map[string]any)
-			delete(properties, "labels")
-		}
 		// Older clients use annotations.title instead of the top-level title.
 		if tools[i].Annotations != nil {
 			tools[i].Title = tools[i].Annotations.Title
@@ -275,9 +268,6 @@ func (rt *Runtime) CallTool(ctx context.Context, claims *AccessClaims, name stri
 		"action": name,
 		"object": "task",
 	})
-	if (taskLabelTool(name) || args["labels"] != nil) && !TaskLabelsEnabled(claims.OrgID) {
-		return ToolResult{}, ToolError("Not found")
-	}
 	switch name {
 	case "list_workspaces":
 		logging.AddRequestLogFields(ctx, log.Fields{"object": "workspace"})

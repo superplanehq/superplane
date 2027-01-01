@@ -347,6 +347,8 @@ func TestRunSuperPlaneDispatchesScriptsWithoutHostedAccess(t *testing.T) {
 	require.True(t, hasTaskFile(request.Files, "node_modules/@superplane/sdk/index.mjs"))
 	require.True(t, hasTaskFile(request.Files, "steps/01-scan.sh"))
 	require.False(t, hasTaskFile(request.Files, "reviewer.json"))
+	require.False(t, hasTaskFile(request.Files, "bin/runner"))
+	require.False(t, hasTaskFile(request.Files, "review/review.mjs"))
 	for _, variable := range request.Environment {
 		require.NotContains(t, reservedHostedEnvNames, variable.Name)
 	}
@@ -365,6 +367,10 @@ func TestRunSuperPlaneReviewerScriptUsesHostedModel(t *testing.T) {
 		AllowedModels: []string{"anthropic/claude-sonnet-4-6"},
 	})
 	require.Equal(t, "sk-or-v1-child", requireEnvironmentValue(t, req.Environment, envOpenRouterAPIKey))
+	require.False(t, hasTaskFile(req.Files, "bin/runner"))
+	for _, script := range []string{"review.mjs", "github.mjs", "decisions.mjs", "roborev.mjs"} {
+		require.NotEmpty(t, requireTaskFile(t, req.Files, "review/"+script).Content)
+	}
 	require.JSONEq(t, `{"harness":"openrouter","source":"hosted","model":"anthropic/claude-sonnet-4-6","thinking_level":"high"}`, requireTaskFile(t, req.Files, "reviewer.json").Content)
 }
 

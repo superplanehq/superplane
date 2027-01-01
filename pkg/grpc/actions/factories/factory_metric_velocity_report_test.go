@@ -137,6 +137,112 @@ func TestFactoryMetricVelocityCreatedTasks(t *testing.T) {
 	require.Len(t, current.Labels, 3)
 }
 
+func TestFactoryMetricVelocityTaskFlow(t *testing.T) {
+	from := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -2)
+	until := from.AddDate(0, 0, 1)
+	backlog := models.FactoryMetricTaskVisit{Key: "backlog", Name: "Backlog"}
+	review := models.FactoryMetricTaskVisit{Key: "approval", Name: "Design review", Position: 2}
+	task := func(state, result string, visits ...models.FactoryMetricTaskVisit) models.FactoryMetricVelocityTask {
+		return models.FactoryMetricVelocityTask{
+			ID: uuid.New(), CreatedAt: from, State: state, Result: result, Source: "Issues",
+			Labels: []string{"Security"}, Visits: visits,
+		}
+	}
+	draft := task(models.FactoryWorkOrderStateDraft, "", backlog)
+	backlog.Duration = new(10 * time.Minute)
+	active := task(models.FactoryWorkOrderStateOpen, "", backlog, review)
+	review.Duration = new(20 * time.Minute)
+	done := task(models.FactoryWorkOrderStateClosed, models.FactoryWorkOrderResultCompleted, backlog, review)
+	done.Labels = []string{"Security", "Tests"}
+	done.TimeToClose = new(30 * time.Minute)
+	backlog.Duration = new(time.Hour)
+	rejected := task(models.FactoryWorkOrderStateClosed, models.FactoryWorkOrderResultPRClosed, backlog)
+	rejected.TimeToClose = new(time.Hour)
+	archived := task(models.FactoryWorkOrderStateClosed, models.FactoryWorkOrderResultRejected, backlog)
+	archived.TimeToClose = new(time.Hour)
+	other := task(models.FactoryWorkOrderStateOpen, "", models.FactoryMetricTaskVisit{Key: "excluded"})
+	other.Labels = []string{"Tests"}
+	previous := task(models.FactoryWorkOrderStateDraft, "", models.FactoryMetricTaskVisit{Key: "previous"})
+	previous.CreatedAt = from.Add(-time.Hour)
+	// The current board added a new column and removed Design review.
+	data := &models.FactoryMetricVelocityData{
+		Tasks: []models.FactoryMetricVelocityTask{draft, active, done, rejected, archived, other, previous},
+		TaskColumns: []models.FactoryLineStage{
+			{Key: "backlog", Name: "Backlog"}, {Key: "custom-art", Name: "Artwork"}, {Key: "done", Name: "Delivered"},
+		},
+	}
+	req := &pb.DescribeFactoryMetricVelocityRequest{Labels: []string{"Security"}}
+	report := buildFactoryMetricVelocityReport(data, from, until, until, req)
+	current := report.Current
+	assert.Equal(t, []*pb.FactoryMetricTaskColumn{
+		{Key: "backlog", Name: "Backlog"}, {Key: "custom-art", Name: "Artwork"},
+		{Key: "approval", Name: "Design review"}, {Key: "done", Name: "Delivered"},
+	}, current.TaskColumns)
+	flow := current.Totals.TaskFlow
+	require.NotNil(t, flow)
+	assert.ElementsMatch(t, []*pb.FactoryMetricTaskTransition{
+		{ToColumn: "backlog", Tasks: 5, TimedTasks: 4, TotalSeconds: 8400},
+		{FromColumn: "backlog", ToColumn: "approval", Tasks: 2, TimedTasks: 2, TotalSeconds: 1200},
+		{FromColumn: "backlog", Outcome: "draft", Tasks: 1},
+		{FromColumn: "backlog", Outcome: "rejected", Tasks: 1, TimedTasks: 1, TotalSeconds: 3600},
+		{FromColumn: "backlog", Outcome: "archived", Tasks: 1, TimedTasks: 1, TotalSeconds: 3600},
+		{FromColumn: "approval", Outcome: "open", Tasks: 1},
+		{FromColumn: "approval", Outcome: "completed", Tasks: 1, TimedTasks: 1, TotalSeconds: 1200},
+	}, flow.Transitions)
+	assert.EqualValues(t, 2, flow.TimedClosures)
+	assert.EqualValues(t, 5400, flow.TotalCloseSeconds)
+	require.Len(t, current.Labels, 2)
+	assert.Equal(t, flow, current.Labels[0].Totals.TaskFlow)
+	assert.EqualValues(t, 1800, current.Labels[1].Totals.GetTaskFlow().GetTotalCloseSeconds())
+	assert.Equal(t, flow, current.Sources[0].Totals.TaskFlow)
+	assert.Equal(t, flow, current.People[0].Totals.TaskFlow)
+	assert.Nil(t, current.Days[0].Totals.TaskFlow)
+	assert.Nil(t, report.Previous.Totals.TaskFlow)
+	assert.Empty(t, report.Previous.TaskColumns)
+
+	req.Labels = []string{"No matches"}
+	empty := buildFactoryMetricVelocityReport(data, from, until, until, req).Current
+	assert.Equal(t, []*pb.FactoryMetricTaskColumn{
+		{Key: "backlog", Name: "Backlog"}, {Key: "custom-art", Name: "Artwork"}, {Key: "done", Name: "Delivered"},
+	}, empty.TaskColumns)
+	assert.Nil(t, empty.Totals.TaskFlow)
+}
+
+func TestFactoryMetricVelocityTaskFlowRevisits(t *testing.T) {
+	from := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -2)
+	until := from.AddDate(0, 0, 1)
+	a := models.FactoryMetricTaskVisit{Key: "a", Duration: new(10 * time.Minute)}
+	b := models.FactoryMetricTaskVisit{Key: "b", Position: 1, Duration: new(time.Minute)}
+	stillInA := models.FactoryMetricTaskVisit{Key: "a"}
+	data := &models.FactoryMetricVelocityData{
+		TaskColumns: []models.FactoryLineStage{{Key: "a"}, {Key: "b"}},
+		Tasks: []models.FactoryMetricVelocityTask{
+			{ID: uuid.New(), CreatedAt: from, State: models.FactoryWorkOrderStateOpen,
+				Visits: []models.FactoryMetricTaskVisit{a, b, stillInA}},
+			{ID: uuid.New(), CreatedAt: from, State: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultCompleted,
+				Visits: []models.FactoryMetricTaskVisit{a, b, a, b}},
+			// The board now has A before B. The original B → A path cannot be drawn.
+			{ID: uuid.New(), CreatedAt: from, State: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultArchived,
+				Visits: []models.FactoryMetricTaskVisit{
+					{Key: "b", Position: 0, Duration: b.Duration}, {Key: "a", Position: 1, Duration: a.Duration},
+				}},
+		},
+	}
+	report := buildFactoryMetricVelocityReport(data, from, until, until, &pb.DescribeFactoryMetricVelocityRequest{})
+	flow := report.Current.Totals.TaskFlow
+	require.NotNil(t, flow)
+	assert.ElementsMatch(t, []*pb.FactoryMetricTaskTransition{
+		{ToColumn: "a", Tasks: 2, TimedTasks: 2, TotalSeconds: 1800},
+		{FromColumn: "a", Outcome: "open", Tasks: 1, TimedTasks: 1, TotalSeconds: 600},
+		{FromColumn: "a", ToColumn: "b", Tasks: 1, TimedTasks: 1, TotalSeconds: 1200},
+		{FromColumn: "b", Outcome: "completed", Tasks: 1, TimedTasks: 1, TotalSeconds: 120},
+	}, flow.Transitions)
+	assert.ElementsMatch(t, []*pb.FactoryMetricTaskVisit{
+		{ColumnKey: "a", Tasks: 3, TimedTasks: 3, TotalSeconds: 2400, Open: 1},
+		{ColumnKey: "b", Tasks: 3, TimedTasks: 3, TotalSeconds: 240},
+	}, flow.Visits)
+}
+
 func TestFactoryMetricVelocityPRStatus(t *testing.T) {
 	from := time.Now().UTC().Truncate(24 * time.Hour)
 	next := from.AddDate(0, 0, 1)
@@ -150,6 +256,7 @@ func TestFactoryMetricVelocityPRStatus(t *testing.T) {
 			{TaskID: taskID, CreatedAt: from, MergedAt: &next},
 			{TaskID: taskID, CreatedAt: next, MergedAt: &later},
 			{TaskID: taskID, CreatedAt: next, Closures: []time.Time{later}}, // Reopened.
+			{TaskID: taskID, CreatedAt: prior, Imported: true, MergedAt: &from},
 			{TaskID: taskID, CreatedAt: from, Imported: true, MergedAt: &until},
 			{TaskID: taskID, CreatedAt: next, Imported: true, ClosedAtEnd: true, Closures: []time.Time{later}},
 			{TaskID: taskID, CreatedAt: next, Imported: true, MergedAt: &prior}, // Imported after merge.
@@ -162,6 +269,11 @@ func TestFactoryMetricVelocityPRStatus(t *testing.T) {
 	assert.Zero(t, current.Workspace.GetStatus().GetClosed())
 	assert.EqualValues(t, 1, current.Days[0].GetWorkspace().GetMerged())
 	assert.EqualValues(t, 1, current.Days[1].GetWorkspace().GetMerged())
+	assert.EqualValues(t, 1, current.Days[0].CreatedMerges)
+	assert.EqualValues(t, 2, current.Days[1].CreatedMerges)
+	assert.EqualValues(t, 1, current.Days[0].ImportedMerges)
+	assert.Zero(t, current.Days[1].ImportedMerges)
+	assert.Equal(t, new(60.0), current.Days[1].ImportedMedianMergeMinutes) // Skip PRs imported after merge.
 	assert.EqualValues(t, 2, current.Workspace.TimedMerges)
 	assert.Equal(t, 750.0, current.Workspace.MedianMergeMinutes)
 	assert.EqualValues(t, 1, current.Imported.GetStatus().GetClosed())
@@ -210,6 +322,9 @@ func TestFactoryMetricVelocityFilters(t *testing.T) {
 	assert.EqualValues(t, 1, current.Labels[1].Totals.Started)
 	assert.EqualValues(t, 1, current.Workspace.Merged)
 	assert.Zero(t, current.Workspace.Linked)
+	assert.EqualValues(t, 1, current.Days[0].CreatedMerges)
+	assert.Equal(t, new(60.0), current.Days[0].CombinedMedianMergeMinutes)
+	assert.Nil(t, current.Days[0].ImportedMedianMergeMinutes)
 	assert.Zero(t, current.Workspace.ClosedUnmerged)
 	assert.EqualValues(t, 2, current.Imported.Linked)
 	assert.EqualValues(t, 1, current.Imported.ClosedUnmerged)

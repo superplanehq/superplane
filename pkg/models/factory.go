@@ -718,6 +718,16 @@ func newPublicBadgeToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
+func (f *Factory) HasOtherVerifyCheck(tx *gorm.DB, except uuid.UUID, component, checkContext string) (bool, error) {
+	canvases := tx.Model(&Canvas{}).Select("id").
+		Where("factory_id = ? AND column_key = ? AND id <> ?", f.ID, CanvasColumnKeyVerify, except)
+	var count int64
+	err := tx.Model(&CanvasNode{}).Where("workflow_id IN (?)", canvases).
+		Where("ref #>> '{component,name}' = ? AND configuration->>'context' = ?", component, checkContext).
+		Count(&count).Error
+	return count > 0, err
+}
+
 func (f *Factory) ListCanvases(tx *gorm.DB) ([]Canvas, error) {
 	var canvases []Canvas
 	err := tx.
@@ -1349,7 +1359,7 @@ func (f *Factory) workOrdersQuery(tx *gorm.DB, filters ListFactoryWorkOrdersFilt
 	if filters.PublicBoard {
 		query = applyPublicBoardFilter(query, filters.LineID)
 	} else {
-		query = f.applyWorkOrderLabelFilter(tx, query, filters)
+		query = applyWorkOrderLabelFilter(query, filters)
 		query = applyWorkOrderLineFilter(query, filters.LineID)
 	}
 

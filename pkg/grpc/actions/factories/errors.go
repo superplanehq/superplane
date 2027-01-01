@@ -59,8 +59,6 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.FailedPrecondition(err, err.Error())
 	case errors.Is(err, models.ErrTaskChatChoiceRequired):
 		return grpcerrors.InvalidArgument(err, err.Error())
-	case errors.Is(err, models.ErrTaskLabelsDisabled):
-		return grpcerrors.NotFound(err, err.Error())
 	case errors.Is(err, models.ErrTaskLabelMembersChanged):
 		return grpcerrors.Conflict(err, "Label assignments changed. Try again.")
 	case errors.Is(err, models.ErrInvalidTaskLabel):

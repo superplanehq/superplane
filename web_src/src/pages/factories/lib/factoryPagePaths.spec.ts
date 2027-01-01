@@ -79,15 +79,15 @@ describe("pathAfterWorkspaceSwitch", () => {
     ).toBe("/org-1/workspaces/ao-a1b2c3d4/settings/workspace/general");
   });
 
-  it.each(["velocity", "metrics"])("keeps the %s page", (page) => {
+  it("keeps the Metrics page", () => {
     expect(
       pathAfterWorkspaceSwitch({
-        pathname: `/org-1/workspaces/rf-p8n3wrcd/${page}`,
+        pathname: "/org-1/workspaces/rf-p8n3wrcd/metrics",
         organizationId: "org-1",
         currentFactoryKey: currentSegment,
         nextFactory,
       }),
-    ).toBe(`/org-1/workspaces/ao-a1b2c3d4/${page}`);
+    ).toBe("/org-1/workspaces/ao-a1b2c3d4/metrics");
   });
 
   it("keeps Agent", () => {

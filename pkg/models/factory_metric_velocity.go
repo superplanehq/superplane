@@ -1,9 +1,11 @@
 package models
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,10 +15,19 @@ import (
 )
 
 type FactoryMetricVelocityData struct {
-	Tasks        []FactoryMetricVelocityTask
-	Runs         []FactorySpendRun
-	PullRequests []FactoryMetricVelocityPR
-	Automations  map[uuid.UUID]string
+	Tasks            []FactoryMetricVelocityTask
+	TaskColumns      []FactoryLineStage
+	Runs             []FactorySpendRun
+	PullRequests     []FactoryMetricVelocityPR
+	RepositoryMerges FactoryMetricRepositoryMerges
+	Automations      map[uuid.UUID]string
+}
+
+type FactoryMetricRepositoryMerges struct {
+	Repositories []string
+	ByDay        map[string]int32
+	Incomplete   bool
+	Pending      bool
 }
 
 type FactoryMetricVelocityTask struct {
@@ -29,6 +40,8 @@ type FactoryMetricVelocityTask struct {
 	Source         string
 	Labels         []string                     `gorm:"serializer:json"`
 	Events         []FactoryMetricVelocityEvent `gorm:"serializer:json"`
+	Visits         []FactoryMetricTaskVisit     `gorm:"-"`
+	TimeToClose    *time.Duration               `gorm:"-"`
 }
 
 type FactoryMetricVelocityEvent struct {
@@ -49,8 +62,13 @@ type FactoryMetricVelocityPR struct {
 
 // LoadMetricVelocity reads activity in [from, until) and the earlier task
 // history needed to measure cycle times and identify reopened tasks.
-func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactoryMetricVelocityData, error) {
-	args := f.metricArgs(from, until, includeLabels)
+// Only PR merges can extend back to trendFrom for short reporting periods.
+func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until, trendFrom time.Time) (*FactoryMetricVelocityData, error) {
+	args := f.metricArgs(from, until)
+	args["mergeFrom"] = from.UTC()
+	if trendFrom.Before(from) {
+		args["mergeFrom"] = trendFrom.UTC()
+	}
 	args["open"] = FactoryWorkOrderStateOpen
 	args["prAdded"] = factory.EventTypeOrderPullRequestAdded
 	args["prUpdated"] = factory.EventTypeOrderPullRequestUpdated
@@ -85,6 +103,162 @@ func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, include
 	return data, nil
 }
 
+// MetricRepositoryMerges reads only completed repository syncs. A missing
+// sync must not make a new workspace look like it has zero repository activity.
+func (f *Factory) MetricRepositoryMerges(tx *gorm.DB, from, until, now time.Time) (FactoryMetricRepositoryMerges, error) {
+	var result FactoryMetricRepositoryMerges
+	provider := f.OnboardingConfigValue().EffectiveVCSProvider()
+	repos, err := f.metricRepositories(tx, provider, now)
+	if err != nil || len(repos) == 0 {
+		return result, err
+	}
+	var syncs []FactoryVelocitySync
+	err = tx.Where("factory_id = ? AND scope_repository IN ?", f.ID, repos).
+		Order("scope_repository").Find(&syncs).Error
+	if err != nil {
+		return result, err
+	}
+	// A new repository has no row until the worker claims its first sync.
+	result.Pending = len(syncs) < len(repos)
+	coverageEnd := until
+	if until.After(now) {
+		// Allow the worker's 15-minute lease and one 5-minute tick for live data.
+		coverageEnd = now.Add(-20 * time.Minute)
+		if coverageEnd.Before(from) {
+			coverageEnd = from
+		}
+	}
+	for _, sync := range syncs {
+		if sync.Error != "" {
+			continue
+		}
+		if sync.SyncedAt == nil || sync.SyncInProgress() {
+			result.Pending = true
+			continue
+		}
+		if !sync.CoversRepository(sync.ScopeRepository) {
+			continue
+		}
+		result.Repositories = append(result.Repositories, sync.ScopeRepository)
+		if sync.BackfilledFrom == nil || sync.BackfilledFrom.After(from) || sync.SyncedAt.Before(coverageEnd) {
+			result.Incomplete = true
+		}
+	}
+	result.Incomplete = result.Incomplete || len(result.Repositories) < len(repos)
+	if len(result.Repositories) == 0 {
+		return result, nil
+	}
+	var counts []struct {
+		Day    string
+		Merges int32
+	}
+	err = tx.Raw(metricRepositoryMergesSQL, map[string]any{
+		"organization": f.OrganizationID, "workspace": f.ID, "provider": provider,
+		"repositories": pq.Array(result.Repositories), "start": from, "end": until,
+	}).Scan(&counts).Error
+	if err != nil {
+		return result, fmt.Errorf("read repository merge counts: %w", err)
+	}
+	result.ByDay = make(map[string]int32, len(counts))
+	for _, count := range counts {
+		result.ByDay[count.Day] = count.Merges
+	}
+	return result, nil
+}
+
+func (f *Factory) metricRepositories(tx *gorm.DB, provider string, now time.Time) ([]string, error) {
+	config := f.OnboardingConfigValue()
+	id, err := uuid.Parse(config.VCSIntegrationID)
+	if err != nil || CanonicalContextRepo(config.AppRepository) == "" {
+		return nil, nil
+	}
+	connection, err := FindIntegrationInTransaction(tx, f.OrganizationID, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	app, supported := VCSProviderForIntegrationApp(connection.AppName)
+	if !supported || app != provider || connection.State != IntegrationStateReady {
+		return nil, nil
+	}
+	repos, err := f.WorkspaceRepositories(tx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range repos {
+		repos[i] = CanonicalContextRepo(repos[i])
+	}
+	metadata := connection.Metadata.Data()
+	if provider == ProviderBitbucket && (metadata["hostedApp"] == true || metadata["authType"] == "forgeApp") {
+		return metricForgeRepositories(tx, metadata, repos, now)
+	}
+	if metadata["hostedApp"] != true {
+		return repos, nil
+	}
+
+	// Hosted GitHub connections grant the primary repository explicitly. Writable
+	// context repositories must still belong to that installation.
+	var grant GrantedVCSProviderRepository
+	err = organizationTaskRepositories(tx, f.OrganizationID, ProviderGitHub).
+		Where("binding.integration_id = ? AND lower(repository.full_name) = ?", id, repos[0]).
+		Take(&grant).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if config.AppRepositoryID != 0 && config.AppRepositoryID != grant.RepositoryID {
+		return nil, nil
+	}
+	_, missing, err := MatchVCSProviderRepositoryIDs(tx, ProviderGitHub, grant.InstallationID, repos[1:])
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(repos, func(name string) bool { return slices.Contains(missing, name) }), nil
+}
+
+// A Forge installation covers repositories in one Bitbucket workspace.
+func metricForgeRepositories(tx *gorm.DB, metadata map[string]any, repos []string, now time.Time) ([]string, error) {
+	id, _ := metadata["forgeInstallationId"].(string)
+	if id == "" || metadata["authType"] != "forgeApp" {
+		return nil, nil
+	}
+	installation, err := FindBitbucketForgeInstallation(tx, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if installation.Stale(now) {
+		return nil, nil
+	}
+	// Forge deliveries can identify the workspace by UUID alone.
+	slug := installation.WorkspaceSlug
+	if slug == "" {
+		workspace, _ := metadata["workspace"].(map[string]any)
+		slug, _ = workspace["slug"].(string)
+	}
+	workspaceID := strings.Trim(installation.WorkspaceUUID, "{}")
+	outsideWorkspace := func(repo string) bool {
+		owner, _, ok := strings.Cut(repo, "/")
+		if !ok || owner == "" {
+			return true
+		}
+		if strings.EqualFold(owner, slug) {
+			return false
+		}
+		return workspaceID == "" || !strings.EqualFold(strings.Trim(owner, "{}"), workspaceID)
+	}
+	if outsideWorkspace(repos[0]) {
+		return nil, nil
+	}
+	return slices.DeleteFunc(repos, outsideWorkspace), nil
+}
+
 func (f *Factory) metricVelocityTasks(tx *gorm.DB, args map[string]any) ([]FactoryMetricVelocityTask, error) {
 	var rows []struct {
 		FactoryMetricVelocityTask `gorm:"embedded"`
@@ -113,6 +287,28 @@ func (f *Factory) metricVelocityTasks(tx *gorm.DB, args map[string]any) ([]Facto
 	}
 	return tasks, nil
 }
+
+// The sync removes a repository merge when a task starts tracking the PR.
+// Exclude stale copies immediately. For periods before the link, the task
+// record supplies the original merge even after the next sync.
+const metricRepositoryMergesSQL = `
+SELECT to_char(merged_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, count(*) AS merges
+FROM (
+	SELECT m.merged_at FROM factory_velocity_repository_merges m
+	WHERE m.organization_id = @organization AND m.factory_id = @workspace AND m.provider = @provider
+		AND m.repository = ANY(@repositories) AND m.merged_at >= @start AND m.merged_at < @end
+		AND NOT EXISTS (
+			SELECT 1 FROM factory_pull_requests p
+			WHERE p.factory_id = m.factory_id AND p.provider = m.provider
+				AND lower(p.repository) = m.repository AND p.number = m.number
+		)
+	UNION ALL
+	SELECT p.merged_at FROM factory_pull_requests p
+	WHERE p.organization_id = @organization AND p.factory_id = @workspace AND p.provider = @provider
+		AND lower(p.repository) = ANY(@repositories) AND p.created_at >= @end
+		AND p.merged_at >= @start AND p.merged_at < @end
+) merges
+GROUP BY 1`
 
 // The first start anchors cycle time. The last status before the comparison
 // period identifies a reopen at its boundary. UNION keeps a single event
@@ -180,6 +376,6 @@ LEFT JOIN LATERAL (
 	WHERE at < @end
 ) closures ON TRUE
 WHERE p.organization_id = @organization AND p.factory_id = @workspace AND p.created_at < @end
-	AND (p.created_at >= @start OR (p.merged_at >= @start AND p.merged_at < @end)
+	AND (p.created_at >= @start OR (p.merged_at >= @mergeFrom AND p.merged_at < @end)
 		OR closures.times IS NOT NULL)
 `

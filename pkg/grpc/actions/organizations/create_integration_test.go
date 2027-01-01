@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/ee/githubenterprise"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
@@ -180,47 +183,52 @@ func Test__CreateIntegration(t *testing.T) {
 		assert.Contains(t, msg, "integration nonexistent-app not found")
 	})
 
-	t.Run("sync fails -> integration created in error state", func(t *testing.T) {
-		//
-		// Register a test integration that always fails on Sync
-		//
-		r.Registry.Integrations["dummy"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
-			OnSync: func(ctx core.SyncContext) error {
-				return errors.New("oops")
+	const providerErrorPrefix = "Provider error: "
+	longError := providerErrorPrefix + strings.Repeat("界", 1024)
+	// The ASCII prefix and suffix each use one byte per character.
+	shortenedError := providerErrorPrefix + strings.Repeat("界", 1024-len(providerErrorPrefix)-len("...")) + "..."
+	for _, tc := range []struct {
+		name            string
+		onSync          func(core.SyncContext) error
+		wantDescription string
+	}{
+		{
+			name:            "short sync error is preserved",
+			onSync:          func(core.SyncContext) error { return errors.New("oops") },
+			wantDescription: "oops",
+		},
+		{
+			name:            "oversized error returned from sync is shortened",
+			onSync:          func(core.SyncContext) error { return errors.New(longError) },
+			wantDescription: shortenedError,
+		},
+		{
+			name: "oversized error set through the integration context is shortened",
+			onSync: func(ctx core.SyncContext) error {
+				ctx.Integration.Error(longError)
+				return nil
 			},
+			wantDescription: shortenedError,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := r.Registry.Integrations["dummy"]
+			t.Cleanup(func() { r.Registry.Integrations["dummy"] = original })
+			r.Registry.Integrations["dummy"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{OnSync: tc.onSync})
+			name := support.RandomName("integration")
+			response, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), "dummy", name, nil)
+			require.NoError(t, err)
+			status := response.GetIntegration().GetStatus()
+			require.NotNil(t, status)
+
+			stored, err := models.FindIntegrationByName(database.DB(ctx), r.Organization.ID, name)
+			require.NoError(t, err)
+			assert.Equal(t, models.IntegrationStateError, stored.State)
+			assert.Equal(t, tc.wantDescription, stored.StateDescription)
+			assert.Equal(t, stored.State, status.GetState())
+			assert.Equal(t, stored.StateDescription, status.GetStateDescription())
 		})
-
-		name := support.RandomName("integration")
-		appConfig, err := structpb.NewStruct(map[string]interface{}{})
-		require.NoError(t, err)
-
-		//
-		// Create the integration
-		//
-		response, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), "dummy", name, appConfig)
-		require.NoError(t, err)
-		require.NotNil(t, response)
-		require.NotNil(t, response.Integration)
-
-		//
-		// Verify integration was created
-		//
-		integration, err := models.FindIntegrationByName(database.Conn(), r.Organization.ID, name)
-		require.NoError(t, err)
-		assert.Equal(t, name, integration.InstallationName)
-
-		//
-		// Verify integration is in error state with the error message
-		//
-		assert.Equal(t, models.IntegrationStateError, integration.State)
-		assert.Equal(t, "oops", integration.StateDescription)
-
-		//
-		// Verify the response also reflects the error state
-		//
-		assert.Equal(t, models.IntegrationStateError, response.Integration.Status.State)
-		assert.Equal(t, "oops", response.Integration.Status.StateDescription)
-	})
+	}
 
 	for _, appName := range []string{"claude", "openai"} {
 		t.Run(appName+" rejects an invalid key before saving", func(t *testing.T) {
@@ -395,10 +403,10 @@ func Test__CreateIntegration(t *testing.T) {
 		assert.Contains(t, response.Integration.Status.BrowserAction.Url, "/api/v1/sentry/app/install?state=")
 	})
 
-	t.Run("github keeps legacy create when privateApp is set and setup flow feature is off", func(t *testing.T) {
-		org, err := models.CreateOrganization(support.RandomName("org"), "")
-		require.NoError(t, err)
+	t.Run("legacy private GitHub App creation works with one database connection", func(t *testing.T) {
+		org := r.Organization
 		require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
+		t.Cleanup(func() { require.NoError(t, models.DisableExperimentalFeature(org.ID, features.FeatureFactories)) })
 
 		t.Setenv("SUPERPLANE_GITHUB_APP_ID", "99")
 		t.Setenv("SUPERPLANE_GITHUB_APP_SLUG", "superplane")
@@ -409,12 +417,40 @@ func Test__CreateIntegration(t *testing.T) {
 		require.NoError(t, err)
 
 		name := support.RandomName("integration")
-		response, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, org.ID.String(), "github", name, appConfig)
+		limitIntegrationTestPool(t)
+		requestCtx, cancel := context.WithTimeout(authentication.WithBrowserAccount(ctx, r.Account.ID), 5*time.Second)
+		defer cancel()
+		response, err := CreateIntegration(requestCtx, r.Registry, nil, baseURL, baseURL, org.ID.String(), "github", name, appConfig, r.AuthService)
 		require.NoError(t, err)
 		require.NotNil(t, response.Integration)
 		assert.Nil(t, response.Integration.Status.SetupState)
 		require.NotNil(t, response.Integration.Status.BrowserAction)
 		assert.Equal(t, "POST", response.Integration.Status.BrowserAction.Method)
+	})
+
+	t.Run("legacy GitHub create requires permission to finish setup", func(t *testing.T) {
+		orgID := r.Organization.ID.String()
+		const role = "integration-creator"
+		require.NoError(t, r.AuthService.CreateCustomRole(orgID, &authorization.RoleDefinition{
+			Name: role, DisplayName: "Integration creator", DomainType: models.DomainTypeOrganization,
+			Permissions: []*authorization.Permission{{Resource: "integrations", Action: "create"}},
+		}))
+		account, err := models.CreateAccount("GitHub creator", support.RandomName("github-creator")+"@example.com")
+		require.NoError(t, err)
+		member, err := models.CreateUser(r.Organization.ID, account.ID, account.Email, account.Name)
+		require.NoError(t, err)
+		require.NoError(t, r.AuthService.AssignRole(member.ID.String(), role, orgID, models.DomainTypeOrganization))
+		allowed, err := r.AuthService.CheckOrganizationPermission(ctx, member.ID.String(), orgID, "integrations", "create")
+		require.NoError(t, err)
+		require.True(t, allowed)
+		requestCtx := authentication.WithBrowserAccount(authentication.SetUserIdInMetadata(t.Context(), member.ID.String()), account.ID)
+		name := support.RandomName("github")
+		config, err := structpb.NewStruct(map[string]any{"privateApp": true})
+		require.NoError(t, err)
+		_, err = CreateIntegration(requestCtx, r.Registry, nil, baseURL, baseURL, orgID, "github", name, config, r.AuthService)
+		require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+		_, err = models.FindIntegrationByName(database.Conn(), r.Organization.ID, name)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	})
 
 	t.Run("github uses setup provider when privateApp is set even if hosted install is on", func(t *testing.T) {

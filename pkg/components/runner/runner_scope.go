@@ -29,7 +29,13 @@ func publishedGitHubPullRequestScopes(db *gorm.DB, scope *RunnerScope) []RunnerT
 		return nil
 	}
 	var grants []RunnerToolScope
+	if document.Agent != nil && document.Agent.EnableReviewer {
+		grants = append(grants, ScopeCodeReview)
+	}
 	for _, tool := range runnerTools {
+		if tool.Scope == ScopeCodeReview {
+			continue
+		}
 		if IsGitHubPullRequestScope(tool.Scope) && slices.Contains(document.GitHubPullRequestTools, tool.Name) {
 			grants = append(grants, tool.Scope)
 		}

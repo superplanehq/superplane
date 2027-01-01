@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models/factory"
 	"gorm.io/datatypes"
 )
@@ -16,7 +15,6 @@ func TestFactoryLoadSpend(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	org, user, f := setupFactoryWithUser(t, "spend")
-	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
 	other, err := CreateFactory(db, org.ID, "Another workspace", "", "")
 	require.NoError(t, err)
 	from := time.Now().UTC().Truncate(24 * time.Hour)
@@ -120,7 +118,7 @@ func TestFactoryLoadSpend(t *testing.T) {
 		IdempotencyKey: uuid.NewString(), UsageKind: UsageKindModel, CostMicros: 45, OccurredAt: from, Model: "gpt-5",
 	}).Error)
 
-	report, err := f.LoadSpend(db, from, until, true)
+	report, err := f.LoadSpend(db, from, until)
 	require.NoError(t, err)
 	require.Equal(t, originalName+" (deleted)", report.Automations[canvas.ID])
 	require.Len(t, report.Runs, 4)
@@ -156,12 +154,6 @@ func TestFactoryLoadSpend(t *testing.T) {
 		require.EqualValues(t, 395, row.OpeningMicros)
 	}
 
-	hidden, err := f.LoadSpend(db, from, until, false)
-	require.NoError(t, err)
-	for _, row := range hidden.Tasks {
-		require.Empty(t, row.Labels)
-	}
-
 	// Retention removes the run and its attachments, but keeps the ledger.
 	_, err = attachedChild.DeleteChain(db)
 	require.NoError(t, err)
@@ -169,7 +161,7 @@ func TestFactoryLoadSpend(t *testing.T) {
 	_, err = retired.DeleteChain(db)
 	require.NoError(t, err)
 	require.NoError(t, db.Unscoped().Model(canvas).UpdateColumn("deleted_at", from.Add(-time.Minute)).Error)
-	retained, err := f.LoadSpend(db, from, until, false)
+	retained, err := f.LoadSpend(db, from, until)
 	require.NoError(t, err)
 	require.Equal(t, originalName+" (deleted)", retained.Automations[canvas.ID])
 	for _, row := range retained.Tasks {
@@ -216,9 +208,9 @@ func TestFactoryMetricsKeepTaskSourceAfterRetention(t *testing.T) {
 			want[task.ID] = name + " (deleted)"
 		}
 	}
-	spend, err := f.LoadSpend(db, from, until, false)
+	spend, err := f.LoadSpend(db, from, until)
 	require.NoError(t, err)
-	velocity, err := f.LoadMetricVelocity(db, from, until, false)
+	velocity, err := f.LoadMetricVelocity(db, from, until, from)
 	require.NoError(t, err)
 	spendSources, velocitySources := make(map[uuid.UUID]string), make(map[uuid.UUID]string)
 	for _, task := range spend.Tasks {
@@ -262,7 +254,7 @@ func TestFactoryMetricsLegacyAndImportedTaskSources(t *testing.T) {
 	}
 
 	now := time.Now().UTC()
-	spend, err := f.LoadSpend(db, now.Add(-time.Hour), now.Add(time.Hour), false)
+	spend, err := f.LoadSpend(db, now.Add(-time.Hour), now.Add(time.Hour))
 	require.NoError(t, err)
 	got := make(map[uuid.UUID]string)
 	for _, task := range spend.Tasks {
@@ -275,7 +267,6 @@ func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	org, user, f := setupFactoryWithUser(t, "spend-window")
-	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
 	task, err := f.CreateWorkOrder(db, "Archived", "", &user, []uuid.UUID{user}, nil)
 	require.NoError(t, err)
 	_, err = task.UpdateLabels(db, []string{"Security"}, nil, TaskLabelActor{UserID: user})
@@ -289,10 +280,10 @@ func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {
 	until := from.Add(time.Hour)
 	require.NoError(t, db.Model(task).UpdateColumn("updated_at", from).Error)
 
-	after, err := f.LoadSpend(db, from, until, false)
+	after, err := f.LoadSpend(db, from, until)
 	require.NoError(t, err)
 	require.Empty(t, after.Tasks)
-	during, err := f.LoadSpend(db, closed.CreatedAt, until, false)
+	during, err := f.LoadSpend(db, closed.CreatedAt, until)
 	require.NoError(t, err)
 	require.Len(t, during.Tasks, 1)
 	require.Equal(t, &closed.CreatedAt, during.Tasks[0].ClosedAt)
@@ -305,7 +296,7 @@ func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&run).Error)
 	require.NoError(t, task.RecordRefinementRun(db, run.ID))
-	late, err := f.LoadSpend(db, from, until, true)
+	late, err := f.LoadSpend(db, from, until)
 	require.NoError(t, err)
 	require.Len(t, late.Runs, 1)
 	require.Equal(t, &task.ID, late.Runs[0].TaskID)
@@ -320,7 +311,7 @@ func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {
 	require.NoError(t, db.Model(&FactoryWorkOrderEvent{}).
 		Where("work_order_id = ? AND type = ? AND data->>'fromState' = ?", task.ID, factory.EventTypeOrderStatusUpdated, FactoryWorkOrderStateClosed).
 		UpdateColumn("created_at", from).Error)
-	reopened, err := f.LoadSpend(db, from, until, false)
+	reopened, err := f.LoadSpend(db, from, until)
 	require.NoError(t, err)
 	require.Len(t, reopened.Tasks, 1)
 	require.Nil(t, reopened.Tasks[0].ClosedAt)

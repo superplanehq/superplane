@@ -177,6 +177,17 @@ func processSubmittedReview(ctx core.WebhookRequestContext, config prCommentTrig
 		return code, nil, err
 	}
 
+	// GitHub also submits a review for a thread reply. The paired reply
+	// trigger already handles that comment, including edits.
+	if config.commentScope() == "topLevel" && len(comments) > 0 {
+		comments = slices.DeleteFunc(comments, func(c *github.PullRequestComment) bool {
+			return c.GetInReplyTo() != 0
+		})
+		if len(comments) == 0 && strings.TrimSpace(body) == "" {
+			return http.StatusOK, nil, nil
+		}
+	}
+
 	if batch != "" {
 		review, _ := data["review"].(map[string]any)
 		head, _ := review["commit_id"].(string)
@@ -213,6 +224,22 @@ func processSubmittedReview(ctx core.WebhookRequestContext, config prCommentTrig
 		return http.StatusInternalServerError, nil, fmt.Errorf("failed to encode review comments: %w", err)
 	}
 	data["review_comments"] = commentMaps
+	// Give the prompt and the reply publisher the same initiating request.
+	delete(data, "review_comment")
+	mention := config.ContentFilter
+	if mention == "" {
+		// An unfiltered run still replies only to a direct request.
+		mention = "@" + superPlaneGitHubLogin
+	}
+	if strings.HasPrefix(mention, "@") && !mentionMatches(mention, body) {
+		login := authorLogin(eventType, data)
+		for i, comment := range comments {
+			if comment.GetUser().GetLogin() == login && mentionMatches(mention, comment.GetBody()) {
+				data["review_comment"] = commentMaps[i]
+				break
+			}
+		}
+	}
 
 	if err := ctx.Events.Emit("github.prReview", data); err != nil {
 		ctx.Logger.Errorf("Failed to emit event: %v", err)

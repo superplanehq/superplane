@@ -112,6 +112,7 @@ export async function executeCommitStaging({
   setDraftCanvasSpec,
   setStagingResetNonce,
   ensureVersionActionDraftReady,
+  flushNodeSettings,
   flushRepositoryFileStaging,
   registerIgnoredCanvasUpdatedEcho,
   onCommittedVersionId,
@@ -127,10 +128,12 @@ export async function executeCommitStaging({
   setDraftCanvasSpec: Dispatch<SetStateAction<DraftSpec>>;
   setStagingResetNonce: Dispatch<SetStateAction<number>>;
   ensureVersionActionDraftReady: (errorMessage: string) => Promise<boolean>;
+  flushNodeSettings?: () => Promise<void>;
   flushRepositoryFileStaging?: () => Promise<void>;
   registerIgnoredCanvasUpdatedEcho?: () => () => void;
   onCommittedVersionId?: (versionId: string) => void;
 }): Promise<boolean> {
+  await flushNodeSettings?.();
   await flushRepositoryFileStaging?.();
   const isReady = await ensureVersionActionDraftReady("Unable to prepare staged changes for commit");
   if (!isReady) {

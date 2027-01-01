@@ -53,7 +53,7 @@ export type WorkspacePageHeaderProps = WorkspaceSectionHeaderProps | WorkspaceEn
  *
  * - `section` (default): title + optional subtitle + trailing actions. Used
  *   for Overview, Tasks list, Lines list, Automations list, Wiki,
- *   Velocity, and other section pages.
+ *   Metrics, and other section pages.
  * - `entity`: back link + optional identifier kicker + entity title +
  *   trailing actions. Used for task, line, and automation detail.
  *

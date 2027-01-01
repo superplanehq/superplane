@@ -30,6 +30,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/config"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -632,6 +633,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.PathPrefix("/api/v1/workflows").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/workspace-templates").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/workspace-setups").Handler(protectedGRPCHandler)
+	s.Router.Handle("/api/v1/model-sources", protectedGRPCHandler).Methods(http.MethodGet)
 	s.Router.Handle("/api/v1/factories/{factory_id}/agent-resources/{resource_id}/oauth:start",
 		orgAuthMiddleware(s.requireMCPOAuthSession(s.organizationGatewayHandler(grpcGatewayMux))),
 	).Methods(http.MethodPost)
@@ -972,12 +974,15 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	accountRoute.HandleFunc("/account/linked-accounts/{provider}/{providerID}", s.disconnectLinkedAccount).Methods("DELETE")
 	accountRoute.HandleFunc("/account/limits", s.getOrganizationCreationStatus).Methods("GET")
 	accountRoute.HandleFunc("/account/onboarding", s.createInitialWorkspace).Methods("POST")
-	accountRoute.HandleFunc("/account/password", s.changePassword).Methods("POST")
 	accountRoute.HandleFunc("/organizations", s.listAccountOrganizations).Methods("GET")
 	accountRoute.HandleFunc("/organizations", s.createOrganization).Methods("POST")
 	accountRoute.HandleFunc("/account/experimental-features", s.listExperimentalFeatures).Methods("GET")
 	accountRoute.HandleFunc("/api/v1/setup-owner/progress", s.updateSetupOwnerProgress).Methods("PATCH")
 	accountRoute.HandleFunc(mcpserver.PathAuthorize, s.handleMCPAuthorize).Methods("GET", "POST")
+
+	passwordRoute := r.NewRoute().Subrouter()
+	passwordRoute.Use(protectOrigin, middleware.AccountAuthWithoutRefreshMiddleware(s.jwt))
+	passwordRoute.HandleFunc("/account/password", s.changePassword).Methods(http.MethodPost)
 
 	// Admin API routes — requires account auth + installation admin
 	adminRoute := r.PathPrefix("/admin/api").Subrouter()
@@ -1109,6 +1114,13 @@ func (s *Server) HandleIntegrationRequest(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if isGitHubManifestCallback(r, integrationInstance) {
+		var allowed bool
+		r, allowed = s.authorizeGitHubManifestCallback(w, r, integrationInstance)
+		if !allowed {
+			return
+		}
+	}
 	s.dispatchIntegrationRequest(w, r, integrationInstance)
 }
 
@@ -1135,6 +1147,12 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 	if !deliver {
 		return
 	}
+	var httpCtx core.HTTPContext = s.registry.HTTPContext()
+	manifestCallback := isGitHubManifestCallback(r, integrationInstance)
+	if manifestCallback && s.githubAppManifestHTTP != nil {
+		httpCtx = s.githubAppManifestHTTP
+	}
+	withoutGitHubApp := githubCallbackWithoutApp(integrationInstance)
 	integration.HandleRequest(core.HTTPRequestContext{
 		Logger:           logging.ForIntegration(*integrationInstance),
 		Request:          request,
@@ -1142,7 +1160,7 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 		BaseURL:          s.BaseURL,
 		WebhooksBaseURL:  s.WebhooksBaseURL,
 		OrganizationID:   integrationInstance.OrganizationID.String(),
-		HTTP:             s.registry.HTTPContext(),
+		HTTP:             httpCtx,
 		Capabilities:     capabilityCtx,
 		IntegrationSetup: contexts.NewIntegrationSetupContext(integrationInstance),
 		Integration: contexts.NewIntegrationContext(
@@ -1155,8 +1173,16 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 		),
 	})
 
+	if manifestCallback {
+		return // Manifest completion commits its own fresh snapshot and secrets.
+	}
 	integrationInstance.Capabilities = capabilityCtx.States()
-	updated, err := integrationInstance.UpdateCallbackState(database.DB(r.Context()))
+	db := database.DB(r.Context())
+	if withoutGitHubApp {
+		// A callback loaded before conversion must not restore its old setup snapshot.
+		db = withoutSavedGitHubApp(db)
+	}
+	updated, err := integrationInstance.UpdateCallbackState(db)
 	if err != nil {
 		logging.ForIntegration(*integrationInstance).WithError(err).Error("failed to save integration after request")
 		http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -2469,6 +2495,9 @@ func (l *lazyWebhookFactory) ListRepositories() ([]string, error) {
 }
 
 func (s *Server) executeTriggerNode(tx *gorm.DB, r *http.Request, body []byte, node models.CanvasNode, receiptID uuid.UUID, onNewEvents func([]models.CanvasEvent)) (int, *core.WebhookResponseBody, string, error) {
+	if err := configuration.RejectKeepMarkers(node.NodeID, node.Configuration.Data()); err != nil {
+		return http.StatusUnprocessableEntity, nil, "", err
+	}
 	ctx := r.Context()
 	if delivery := r.Header.Get("X-GitHub-Delivery"); delivery != "" {
 		tx = tx.WithContext(logging.WithRequestLogFields(ctx, log.Fields{"gh-id": delivery}))
@@ -2534,6 +2563,9 @@ func (s *Server) executeTriggerNode(tx *gorm.DB, r *http.Request, body []byte, n
 }
 
 func (s *Server) executeActionNode(ctx context.Context, body []byte, headers http.Header, query url.Values, node models.CanvasNode, onNewEvents func([]models.CanvasEvent), recordExecution func(workflowID, executionID uuid.UUID)) (int, *core.WebhookResponseBody, string, error) {
+	if err := configuration.RejectKeepMarkers(node.NodeID, node.Configuration.Data()); err != nil {
+		return http.StatusUnprocessableEntity, nil, "", err
+	}
 	ref := node.Ref.Data()
 	action, err := s.registry.GetAction(ref.Component.Name)
 	if err != nil {
@@ -2569,6 +2601,9 @@ func (s *Server) executeActionNode(ctx context.Context, body []byte, headers htt
 		FindExecutionByKV: func(key string, value string) (*core.ExecutionContext, error) {
 			execution, err := models.FirstNodeExecutionByKVInTransaction(tx, node.WorkflowID, node.NodeID, key, value)
 			if err != nil {
+				return nil, err
+			}
+			if err := configuration.RejectKeepMarkers(execution.NodeID, execution.Configuration.Data()); err != nil {
 				return nil, err
 			}
 
@@ -2607,6 +2642,9 @@ func (s *Server) executeActionNode(ctx context.Context, body []byte, headers htt
 		FindActiveExecutionByKV: func(key string, value string) (*core.ExecutionContext, error) {
 			execution, err := models.FirstActiveNodeExecutionByKV(tx, node.WorkflowID, node.NodeID, key, value)
 			if err != nil {
+				return nil, err
+			}
+			if err := configuration.RejectKeepMarkers(execution.NodeID, execution.Configuration.Data()); err != nil {
 				return nil, err
 			}
 

@@ -84,7 +84,7 @@
     "elkjs": "^0.10.0",
     "embla-carousel-react": "^8.6.0",
     "html-to-image": "^1.11.11",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "lodash.debounce": "^4.0.8",
     "lucide-react": "^0.545.0",
     "mermaid": "^11.17.2",
@@ -154,6 +154,9 @@
     "trailingComma": "all"
   },
   "overrides": {
+    "@hey-api/shared": {
+      "semver": "7.8.6"
+    },
     "@joshwooding/vite-plugin-react-docgen-typescript": {
       "glob": "14.0.6"
     },
@@ -177,7 +180,7 @@
     "eslint-plugin-react": {
       "eslint": "$eslint"
     },
-    "cross-spawn": "^7.1.0",
+    "cross-spawn": "^7.1.1",
     "source-map-js": "^1.2.2"
   },
   "msw": {

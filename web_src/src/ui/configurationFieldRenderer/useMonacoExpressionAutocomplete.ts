@@ -358,13 +358,8 @@ export const useMonacoExpressionAutocomplete = ({
             if (change.rangeLength !== 0 || !change.text) {
               continue;
             }
-            for (const char of change.text) {
-              if (char === "$" || char === "." || char === "[" || char === "'" || char === '"') {
-                shouldTriggerSuggest = true;
-                break;
-              }
-            }
-            if (shouldTriggerSuggest) {
+            if (/[$.['"]/.test(change.text)) {
+              shouldTriggerSuggest = true;
               break;
             }
             continue;

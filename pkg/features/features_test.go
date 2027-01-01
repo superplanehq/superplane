@@ -7,13 +7,6 @@ import (
 )
 
 func Test__Get(t *testing.T) {
-	t.Run("workspace metrics requires organization opt-in", func(t *testing.T) {
-		f, ok := Get("factory_metrics")
-		assert.True(t, ok)
-		assert.False(t, f.Hidden)
-		assert.False(t, IsReleased(f.ID))
-	})
-
 	t.Run("stage runs are released under the existing ID", func(t *testing.T) {
 		assert.True(t, IsReleased("factory_stage_runs"))
 	})
@@ -200,9 +193,6 @@ func Test__Exists(t *testing.T) {
 	assert.True(t, Exists(FeatureWorkspaceSkills))
 	assert.True(t, Exists(FeatureFactoryPullRequestMerge))
 	assert.True(t, Exists(FeatureSuperPlaneMCPServer))
-	assert.True(t, Exists(FeatureFactoryTaskLabels))
-	assert.False(t, IsReleased(FeatureFactoryTaskLabels))
-	assert.False(t, IsHidden(FeatureFactoryTaskLabels))
 	assert.True(t, Exists(FeatureFactoryStepActions))
 	assert.False(t, IsReleased(FeatureFactoryStepActions))
 	assert.False(t, Exists("mobile_factory_board"))

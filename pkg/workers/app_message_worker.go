@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sync/semaphore"
 	"gorm.io/gorm"
 
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
@@ -212,6 +213,10 @@ func (w *AppMessageWorker) findTargetNodes(tx *gorm.DB, subs []models.CanvasSubs
 func (w *AppMessageWorker) sendMessageToNode(tx *gorm.DB, sourceCanvas *models.Canvas, sourceNode *models.CanvasNode, targetNode *models.CanvasNode, payload any, sourceRunID *uuid.UUID, onNewEvents func([]models.CanvasEvent)) error {
 	ref := targetNode.Ref.Data()
 	if targetNode.Type != models.NodeTypeTrigger || ref.Trigger == nil {
+		return nil
+	}
+	if err := configuration.RejectKeepMarkers(targetNode.NodeID, targetNode.Configuration.Data()); err != nil {
+		w.logger.Error(err)
 		return nil
 	}
 

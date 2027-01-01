@@ -20,7 +20,6 @@ import {
   FEATURE_FACTORY_DATADOG_INTAKE,
   FEATURE_FACTORY_EDITOR,
   FEATURE_FACTORY_SCHEDULED_INTAKE,
-  FEATURE_FACTORY_TASK_LABELS,
   FEATURE_WORKSPACE_SKILLS,
 } from "@/lib/experimentalFeatures";
 import { unmockedSrc } from "@/test/unmockedModule";
@@ -3315,9 +3314,9 @@ describe("LinesPage board editing", () => {
 
   it("hides the phase path and shows work-order filters", async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem(`sp:work-orders:filters:${PRIMARY_FACTORY_ID}`, '{"taskLabelIds":["a"]}');
+    window.localStorage.setItem(`sp:work-orders:filters:${PRIMARY_FACTORY_ID}`, '{"taskLabelIds":["security"]}');
     renderLinesBoard();
-    expect(useFactoryBoardWorkOrders.mock.calls.at(-1)?.[2]).not.toHaveProperty("labelIds");
+    expect(useFactoryBoardWorkOrders.mock.calls.at(-1)?.[2]).toMatchObject({ labelIds: ["security"] });
 
     const header = screen.getByTestId("lines-detail-header");
     expect(within(header).queryByText(/→/)).not.toBeInTheDocument();
@@ -3350,8 +3349,8 @@ describe("LinesPage board editing", () => {
 
     await user.click(within(header).getByTestId("work-orders-filter-trigger"));
     expect(screen.getByTestId("work-orders-filter-statuses")).toBeInTheDocument();
-    expect(screen.queryByTestId("work-orders-filter-taskLabelIds")).not.toBeInTheDocument();
-    expect(screen.getByTestId("work-orders-filter-labels")).toHaveTextContent("Label");
+    expect(screen.getByTestId("work-orders-filter-taskLabelIds")).toHaveTextContent("Label");
+    expect(screen.getByTestId("work-orders-filter-labels")).toHaveTextContent("Pull request");
     expect(screen.queryByTestId("work-orders-filter-lineIds")).not.toBeInTheDocument();
     expect(screen.getByTestId("work-orders-filter-sourceIds")).toBeInTheDocument();
     expect(screen.getByTestId("work-orders-filter-assigneeIds")).toBeInTheDocument();
@@ -3464,7 +3463,6 @@ describe("LinesPage board editing", () => {
   });
 
   it("lets a workspace label with no loaded tasks narrow the board and removes it by name", async () => {
-    enabledExperimentalFeatures.add(FEATURE_FACTORY_TASK_LABELS);
     const user = userEvent.setup();
     useFactoryWorkOrders.mockReturnValue({ data: [BOARD_IMPLEMENT_NOTIFY_ORDER] });
     renderLinesBoard();
@@ -3507,9 +3505,10 @@ describe("LinesPage board editing", () => {
     await user.click(screen.getByTestId("work-orders-filter-trigger"));
     await user.hover(screen.getByTestId("work-orders-filter-labels"));
     fireEvent.click(await screen.findByTestId("work-orders-filter-labels-review"));
+    await user.keyboard("{Escape}");
 
     const board = screen.getByTestId("lines-detail-page");
-    expect(within(board).getByText("Label is Review")).toBeInTheDocument();
+    expect(within(board).getByRole("button", { name: "Remove filter Pull request · Review" })).toBeInTheDocument();
     expect(within(board).getByText("Reconcile duplicate refunds in ledger")).toBeInTheDocument();
     expect(within(board).queryByText("Notify on status change after a reopen")).not.toBeInTheDocument();
   });

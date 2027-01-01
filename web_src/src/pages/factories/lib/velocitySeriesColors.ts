@@ -13,11 +13,6 @@ export const VELOCITY_OUTCOME_COLORS = {
   waste: "#ef4444",
 } as const;
 
-export const VELOCITY_TIME_COLORS = {
-  running: "#60a5fa",
-  waiting: "#f59e0b",
-} as const;
-
 /**
  * The two things spend goes to. Tokens stay indigo and compute moves to teal,
  * so a reader tells the two bands apart without the legend.

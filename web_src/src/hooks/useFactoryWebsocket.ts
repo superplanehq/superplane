@@ -42,6 +42,19 @@ function parseFactoryEvent(event: MessageEvent<unknown>): FactoryWebsocketMessag
   }
 }
 
+function parseMatchingWorkspaceEvent(
+  event: MessageEvent<unknown>,
+  organizationId: string,
+  factoryId: string,
+): FactoryWebsocketMessage | null {
+  const data = parseFactoryEvent(event);
+  if (!data || !["work_order_updated", "factory_stage_run_updated"].includes(data.event ?? "")) return null;
+  if (!organizationId || !factoryId) return null;
+  const eventFactoryId = data.payload?.factoryId;
+  if (eventFactoryId && eventFactoryId !== factoryId) return null;
+  return data;
+}
+
 export function canvasRunsForWorkOrders(orders: FactoriesWorkOrder[]): Array<{ appId: string; runId: string }> {
   const seen = new Set<string>();
   const runs: Array<{ appId: string; runId: string }> = [];
@@ -443,17 +456,9 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
 
   const onMessage = useCallback(
     (event: MessageEvent<unknown>) => {
-      const data = parseFactoryEvent(event);
-      if (!data || !["work_order_updated", "factory_stage_run_updated"].includes(data.event ?? "")) {
-        return;
-      }
-      if (!organizationId || !factoryId) {
-        return;
-      }
+      const data = parseMatchingWorkspaceEvent(event, organizationId, factoryId);
+      if (!data) return;
       const orderId = data.payload?.orderId;
-      if (data.payload?.factoryId && data.payload.factoryId !== factoryId) {
-        return;
-      }
       void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
       if (data.event === "factory_stage_run_updated") return;
       if (refreshWorkspaceEvent(queryClient, organizationId, factoryId, data.payload?.reason)) return;

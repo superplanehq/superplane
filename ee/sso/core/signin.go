@@ -12,7 +12,7 @@ import (
 )
 
 // SignIn links the identity, admits the member, and returns the session to issue.
-func (p *Pipeline) SignIn(ctx context.Context, conn *models.SSOConnection, external ExternalIdentity, redirect string, existing *ExistingSession) (SignInResult, error) {
+func (p *Pipeline) SignIn(ctx context.Context, conn *models.SSOConnection, external ExternalIdentity, redirect string, existing *authentication.AccountSession) (SignInResult, error) {
 	verifiedConfig, err := conn.OIDCConfig()
 	if err != nil {
 		return SignInResult{}, err
@@ -76,13 +76,13 @@ func (p *Pipeline) SignIn(ctx context.Context, conn *models.SSOConnection, exter
 		if err != nil {
 			return err
 		}
-		claim, sessionStart := sessionClaim(existing, account.ID, authentication.SSOSession{
+		claim, sessionStart := sessionClaim(existing, account, authentication.SSOSession{
 			ConnectionID: conn.ID,
 			AuthUnix:     now.Unix(),
 			SubjectOnly:  external.SessionID == "" && external.IDPSubject != "",
 		})
 		result = SignInResult{
-			AccountID:    account.ID.String(),
+			Account:      account,
 			SessionStart: sessionStart,
 			SSOClaim:     claim,
 			Redirect:     destination(redirect, org.Slug),

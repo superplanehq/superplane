@@ -55,7 +55,7 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 		body := []byte(reviewBody)
 		headers := signedHeaders(body, "test-secret", eventType)
 		events := &contexts.EventContext{}
-		httpCtx := reviewCommentsHTTPContext(`[{"id":1,"body":"nit"}]`)
+		httpCtx := reviewCommentsHTTPContext(`[{"id":1,"body":"@superplaneagent fix","user":{"login":"jules"}}]`)
 
 		code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
 			"repository":    "hello",
@@ -66,30 +66,56 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, 1, events.Count())
 		require.Len(t, httpCtx.Requests, 1)
+		assert.NotContains(t, events.Payloads[0].Data, "review_comment")
 		assert.Contains(t, httpCtx.Requests[0].URL.Path, "/pulls/42/reviews/987/comments")
 	})
 
-	t.Run("submitted review with mention in inline comment -> one event", func(t *testing.T) {
-		body := []byte(`{
+	for _, tc := range []struct{ name, filter, body string }{
+		{"inline mention with a filter", "@superplaneagent", "Contact dev@superplaneagent.example"},
+		{"inline mention when any comment starts a run", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Appendf(nil, `{
 			"action":"submitted",
-			"review":{"id":987,"body":"Looks good","user":{"login":"jules","type":"User"}},
+			"review":{"id":987,"body":%q,"user":{"login":"jules","type":"User"}},
 			"pull_request":{"number":42,"title":"Add widget"},
 			"repository":{"full_name":"testhq/hello"}
-		}`)
+		}`, tc.body)
+			headers := signedHeaders(body, "test-secret", eventType)
+			events := &contexts.EventContext{}
+			httpCtx := reviewCommentsHTTPContext(
+				`[{"id":1,"body":"optional nit"},{"id":2,"body":"Please @superplaneagent rename this","html_url":"https://github.com/testhq/hello/pull/42#discussion_r2","user":{"login":"jules"}}]`,
+			)
+
+			code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
+				"repository":    "hello",
+				"contentFilter": tc.filter,
+			}))
+
+			assert.Equal(t, http.StatusOK, code)
+			assert.NoError(t, err)
+			require.Equal(t, 1, events.Count())
+			data := events.Payloads[0].Data.(map[string]any)
+			require.Equal(t, data["review_comments"].([]any)[1], data["review_comment"])
+		})
+	}
+
+	t.Run("the reply trigger owns replies in managed reviews", func(t *testing.T) {
+		body := []byte(strings.Replace(reviewBody, "Please fix this @superplaneagent", "", 1))
 		headers := signedHeaders(body, "test-secret", eventType)
-		events := &contexts.EventContext{}
-		httpCtx := reviewCommentsHTTPContext(
-			`[{"id":1,"body":"Please @superplaneagent rename this"},{"id":2,"body":"optional nit"}]`,
-		)
-
-		code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
-			"repository":    "hello",
-			"contentFilter": "@superplaneagent",
-		}))
-
-		assert.Equal(t, http.StatusOK, code)
-		assert.NoError(t, err)
-		assert.Equal(t, 1, events.Count())
+		for _, tc := range []struct {
+			scope string
+			want  int
+		}{{"topLevel", 0}, {"", 1}} {
+			events := &contexts.EventContext{}
+			httpCtx := reviewCommentsHTTPContext(`[{"id":2,"in_reply_to_id":1,"body":"@superplaneagent please explain","user":{"login":"jules"}}]`)
+			code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
+				"repository": "hello", "contentFilter": "@superplaneagent", "commentScope": tc.scope,
+			}))
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, code)
+			require.Equal(t, tc.want, events.Count(), "scope %q", tc.scope)
+		}
 	})
 
 	t.Run("five inline comments still emit one event", func(t *testing.T) {
@@ -137,6 +163,11 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, 1, events.Count())
 		require.Len(t, httpCtx.Requests, 2)
+	})
+
+	t.Run("a team mention does not target the organization login", func(t *testing.T) {
+		assert.True(t, mentionMatches("@acme/reviewers", "Please @Acme/Reviewers check"))
+		assert.False(t, mentionMatches("@acme", "Please @Acme/Reviewers check"))
 	})
 
 	t.Run("near mention does not match", func(t *testing.T) {

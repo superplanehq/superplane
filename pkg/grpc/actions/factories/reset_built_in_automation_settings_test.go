@@ -661,9 +661,6 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 			if tc.paused {
 				labels = []any{}
 			}
-			if source == models.FactoryIntakeSourceGitHubIssues && !tc.paused {
-				require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
-			}
 			settings := intakeSettingsOrDefault(source, intakeSettings{})
 			settings.DefaultOwnerID = r.User.String()
 			switch source {

@@ -10,7 +10,6 @@ import {
 } from "@/components/ui/chart";
 import { useElementWidth } from "@/hooks/useElementWidth";
 
-import { formatDurationHours, pickVelocityChartUnit, type FactoryVelocityFlow } from "../lib/factoryVelocityFlow";
 import {
   roundedShares,
   velocityBreakdownSeries,
@@ -22,19 +21,13 @@ import {
   type VelocityPoint,
 } from "../lib/factoryVelocityReport";
 import { pickVelocityAxisTicks } from "../lib/velocityAxisTicks";
-import { VELOCITY_COST_COLORS, VELOCITY_TIME_COLORS } from "../lib/velocitySeriesColors";
-
-const flowChartConfig = {
-  runningHours: { label: "Time running", color: VELOCITY_TIME_COLORS.running },
-  waitingHours: { label: "Time in Waiting", color: VELOCITY_TIME_COLORS.waiting },
-} satisfies ChartConfig;
+import { VELOCITY_COST_COLORS } from "../lib/velocitySeriesColors";
 
 const costChartConfig = {
   modelCostUsd: { label: "Tokens", color: VELOCITY_COST_COLORS.model },
   computeCostUsd: { label: "Compute", color: VELOCITY_COST_COLORS.compute },
 } satisfies ChartConfig;
 
-/** Both area charts span a full row, one above the other, so they must read as one visual family. */
 const AREA_FILL_OPACITY = 0.3;
 const AREA_STROKE_WIDTH = 1.5;
 const AREA_CHART_HEIGHT = 220;
@@ -179,72 +172,6 @@ function formatDeliveryTooltip(value: unknown, name: unknown) {
       <span className="font-mono font-medium text-foreground tabular-nums">
         {Number.isFinite(count) ? count.toLocaleString() : String(value)}
       </span>
-    </div>
-  );
-}
-
-function formatFlowTooltip(value: unknown, name: unknown) {
-  const hours = Array.isArray(value) ? Number(value[0]) : Number(value);
-  const key = String(name);
-  const label = key in flowChartConfig ? flowChartConfig[key as keyof typeof flowChartConfig].label : key;
-
-  return (
-    <div className="flex w-full items-center justify-between gap-8">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="font-mono font-medium text-foreground tabular-nums">
-        {Number.isFinite(hours) ? formatDurationHours(hours) : String(value)}
-      </span>
-    </div>
-  );
-}
-
-export function FlowChart({ trend }: { trend: FactoryVelocityFlow["timeTrend"] }) {
-  const chartUnit = pickVelocityChartUnit(trend.map((point) => point.runningHours + point.waitingHours));
-  const { ref, width } = useElementWidth<HTMLDivElement>(AREA_CHART_FALLBACK_WIDTH);
-  const ticks = pickVelocityAxisTicks(
-    trend.map((point) => point.day),
-    width,
-  );
-
-  return (
-    <div ref={ref} className="w-full">
-      <ChartContainer
-        config={flowChartConfig}
-        className="aspect-auto h-[220px] w-full"
-        initialDimension={{ width: AREA_CHART_FALLBACK_WIDTH, height: AREA_CHART_HEIGHT }}
-      >
-        <AreaChart data={trend} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
-          <CartesianGrid vertical={false} strokeDasharray="3 3" className="stroke-border" />
-          <VelocityDayAxis ticks={ticks} />
-          <YAxis
-            tickLine={false}
-            axisLine={false}
-            width={40}
-            className="text-[11px]"
-            tickFormatter={(value: number) => chartUnit.formatTick(Number(value))}
-          />
-          <ChartTooltip content={<ChartTooltipContent formatter={formatFlowTooltip} />} />
-          {/* No legend: the labeled split above the chart names both bands. */}
-          <Area
-            type="monotone"
-            dataKey="runningHours"
-            stackId="time"
-            stroke={VELOCITY_TIME_COLORS.running}
-            fill={VELOCITY_TIME_COLORS.running}
-            fillOpacity={AREA_FILL_OPACITY}
-            strokeWidth={AREA_STROKE_WIDTH}
-          />
-          <Area
-            type="monotone"
-            dataKey="waitingHours"
-            stackId="time"
-            stroke={VELOCITY_TIME_COLORS.waiting}
-            fill={VELOCITY_TIME_COLORS.waiting}
-            fillOpacity={AREA_FILL_OPACITY}
-            strokeWidth={AREA_STROKE_WIDTH}
-          />
-        </AreaChart>
-      </ChartContainer>
     </div>
   );
 }

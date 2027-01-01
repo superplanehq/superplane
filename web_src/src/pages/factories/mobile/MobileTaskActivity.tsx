@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { formatCompactDuration } from "@/lib/duration";
 import { Check, Circle, Clock, LoaderCircle, X } from "lucide-react";
 import { useMemo } from "react";
+import { useSearchParams } from "react-router";
 
 import { formatWorkOrderDateTime } from "../lib/workOrderDateTime";
 import { LiveHeaderSpendProvider } from "../pages/work-order-split-run/liveHeaderSpendContext";
@@ -81,6 +82,7 @@ export function MobileTaskActivity({
   onStopRun,
   onRerunStep,
 }: MobileTaskActivityProps) {
+  const [params] = useSearchParams();
   const artifactIndex = useSplitRunStreamArtifacts(organizationId, factoryId, orderId);
   const consoleFixture = useMemo(() => {
     const phases = phasesWithRunArtifacts(fixture.phases, artifactIndex);
@@ -124,6 +126,7 @@ export function MobileTaskActivity({
                     <ConsoleAutomationCard
                       key={automation.id}
                       automation={automation}
+                      reviewRunId={params.get("reviewRun")}
                       phase={consoleFixture.phases.find((entry) => entry.id === automation.latest.id)}
                       phases={consoleFixture.phases}
                       organizationId={organizationId}

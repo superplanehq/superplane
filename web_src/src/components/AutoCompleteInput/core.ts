@@ -1276,7 +1276,7 @@ function findTailDotContext(input: string): DotContext | null {
 
 type Token = { t: "dot" } | { t: "ident"; v: string } | { t: "key"; v: string };
 
-function extractTailExpressionWithParens(expr: string): string {
+export function extractTailExpressionWithParens(expr: string): string {
   const s = expr.trim();
   let i = s.length - 1;
   let bracketDepth = 0;
@@ -1382,16 +1382,15 @@ function resolveExprToValue<TGlobals extends Record<string, unknown>>(baseExpr: 
   const tokens = tokenizeExpr(normalized);
   if (tokens === undefined) return undefined;
 
-  let cur: unknown;
-  let pos = 0;
+  return resolvePathTokens(tokens, globals);
+}
 
-  if (tokens[pos]?.t !== "ident") return undefined;
-  const first = (tokens[pos] as { t: "ident"; v: string }).v;
-  pos++;
+function resolvePathTokens(tokens: Token[], globals: Record<string, unknown>): unknown {
+  const first = tokens[0];
+  if (first?.t !== "ident") return undefined;
 
-  if (first === "$") cur = globals;
-  else cur = globals ? (globals as Record<string, unknown>)[first] : undefined;
-
+  let cur: unknown = first.v === "$" ? globals : globals?.[first.v];
+  let pos = 1;
   while (pos < tokens.length) {
     const tok = tokens[pos];
 

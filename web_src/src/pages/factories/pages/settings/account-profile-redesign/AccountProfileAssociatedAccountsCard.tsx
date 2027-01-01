@@ -54,7 +54,7 @@ export function AccountProfileAssociatedAccountsCard({
                     GitHub
                   </span>
                 }
-                description={`Linked as ${account.username}. Velocity uses this account to credit your pull requests.`}
+                description={`Linked as ${account.username}. SuperPlane uses this account to identify your pull requests.`}
                 testId={
                   index === 0
                     ? "account-redesign-associated-github"
@@ -77,7 +77,7 @@ export function AccountProfileAssociatedAccountsCard({
                     GitHub
                   </span>
                 }
-                description="Velocity uses your GitHub account to credit your pull requests."
+                description="SuperPlane uses your GitHub account to identify your pull requests."
                 testId="account-redesign-associated-github"
                 action={
                   <Button type="button" size="sm" variant="outline" onClick={onLinkGithub}>
@@ -137,7 +137,7 @@ function BitbucketAssociatedAccounts({
         <li key={account.providerId}>
           <SettingsActionRow
             title={<BitbucketTitle />}
-            description={`Linked as ${account.username}. Velocity uses this account to credit your pull requests.`}
+            description={`Linked as ${account.username}. SuperPlane uses this account to identify your pull requests.`}
             testId={
               index === 0
                 ? "account-redesign-associated-bitbucket"
@@ -155,7 +155,7 @@ function BitbucketAssociatedAccounts({
         <li>
           <SettingsActionRow
             title={<BitbucketTitle />}
-            description="Velocity uses your Bitbucket account to credit your pull requests."
+            description="SuperPlane uses your Bitbucket account to identify your pull requests."
             testId="account-redesign-associated-bitbucket"
             action={
               <Button type="button" size="sm" variant="outline" onClick={onLink}>
@@ -195,8 +195,8 @@ function RemoveAssociatedBitbucketDialog({
         <DialogHeader>
           <DialogTitle>Remove {username}?</DialogTitle>
           <DialogDescription>
-            Velocity reports will no longer credit pull requests from this Bitbucket account. Your login methods do not
-            change.
+            SuperPlane will no longer credit you for pull requests from this Bitbucket account. Your login methods do
+            not change.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -229,7 +229,7 @@ function RemoveAssociatedGithubDialog({
         <DialogHeader>
           <DialogTitle>Remove {username}?</DialogTitle>
           <DialogDescription>
-            Velocity reports will no longer credit pull requests from this GitHub account. Your login methods do not
+            SuperPlane will no longer credit you for pull requests from this GitHub account. Your login methods do not
             change.
           </DialogDescription>
         </DialogHeader>

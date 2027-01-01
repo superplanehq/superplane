@@ -3,6 +3,7 @@ package workspaces
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,17 +16,18 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
+	clitest "github.com/superplanehq/superplane/test/support/cli"
 )
 
 func TestInitRequiresAnOrganizationContextBeforeStarting(t *testing.T) {
-	root := NewCommand(core.BindOptions{}, InitOptions{})
+	root := NewCommand(core.BindOptions{}, InitOptions{}, nil)
 	root.SilenceUsage, root.SilenceErrors = true, true
 	root.SetIn(strings.NewReader(""))
 	root.SetArgs([]string{"init"})
 
 	err := root.Execute()
 	require.ErrorContains(t, err, "superplane connect")
-	require.ErrorContains(t, err, "superplane context")
+	require.ErrorContains(t, err, "superplane organizations set")
 }
 
 func TestInitExplainsHowToReconnectWhenCredentialsExpire(t *testing.T) {
@@ -114,8 +116,10 @@ func TestInitReportsMissingOptionsBeforeCallingAPI(t *testing.T) {
 func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
 	t.Chdir(t.TempDir())
 	var requests []string
+	var installation string
 	root, stdout := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.URL.Path)
+		installation = "http://" + r.Host
 		if r.URL.Path == "/api/v1/workspace-setups/check" {
 			writeSetupSources(w, `{"ready":[{"id":"other"},{"id":"preferred"}],"defaultSource":"preferred","showConnectAgent":true}`)
 			return
@@ -134,7 +138,8 @@ func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
 	})
 	root.SetErr(os.Stderr)
 	root.PersistentFlags().StringP("output", "o", "", "Output format")
-	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "-o", "json"})
+	root.PersistentFlags().String("credential-id", "", "Saved credential ID")
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "--credential-id", "staging-credential", "-o", "json"})
 
 	require.NoError(t, root.Execute())
 
@@ -146,14 +151,56 @@ func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
 	require.Equal(t, "pinned", result["template_revision"])
 	require.Equal(t, ".superplane/main.yml", result["manifest_path"])
 	require.NotContains(t, result, "setup_id")
+	target := installation + "/test-organization/workspaces/factory"
+	require.Equal(t, target, result["workspace_target"])
 	require.Equal(t, []any{
-		"superplane workspace plan --workspace AUDIT",
-		"superplane workspace apply --workspace AUDIT",
+		"superplane workspace plan --workspace '" + target + "' --credential-id 'staging-credential'",
+		"superplane workspace apply --workspace '" + target + "' --credential-id 'staging-credential'",
 	}, result["next_commands"])
 	require.Equal(t, []string{"/api/v1/workspace-setups/check", "/api/v1/workspace-setups:preview", "/api/v1/workspace-setups"}, requests)
 	manifest, err := os.ReadFile(".superplane/main.yml")
 	require.NoError(t, err)
 	require.Equal(t, configurationManifest, string(manifest))
+}
+
+func TestInitPrintsWorkspaceIDAndInstallationWithoutIdentity(t *testing.T) {
+	t.Chdir(t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/prefix/api/v1/me":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/prefix/api/v1/workspace-setups/check":
+			writeSetupSources(w, singleSetupSource)
+		case "/prefix/api/v1/workspace-setups:preview", "/prefix/api/v1/workspace-setups":
+			writeInitFixture(t, w, r.URL.Path == "/prefix/api/v1/workspace-setups", "only", map[string]string{
+				"workspaceUrl": "https://public.example.test/team/workspaces/audit-abcdefgh",
+			})
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	ctx, stdout := clitest.NewCommandContext(t, server, "json")
+	ctx.API.GetConfig().Servers[0].URL = server.URL + "/prefix"
+	options := core.BindOptions{
+		NewAPIClient:        func() *openapi_client.APIClient { return ctx.API },
+		NewConfigContext:    func() core.ConfigContext { return &clitest.FakeConfig{} },
+		DefaultOutputFormat: func() string { return "json" },
+	}
+	root := NewCommand(options, InitOptions{BindOptions: options}, nil)
+	root.PersistentFlags().String("config", "", "Config file")
+	root.SetOut(stdout)
+	root.SetIn(strings.NewReader(""))
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "--config", "staging config.yml"})
+	require.NoError(t, root.Execute())
+	var result workspaceSetupOutput
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+	require.Equal(t, "factory", result.WorkspaceTarget)
+	require.Equal(t, "https://public.example.test/team/workspaces/audit-abcdefgh", result.WorkspaceURL)
+	args := " --hostname '" + server.URL + "/prefix' --workspace 'factory' --config 'staging config.yml'"
+	require.Equal(t, []string{"superplane workspace plan" + args, "superplane workspace apply" + args}, result.NextCommands)
+	require.FileExists(t, ".superplane/main.yml")
 }
 
 func TestInitConfirmsThePreviewedEnterpriseRepositoryID(t *testing.T) {
@@ -209,9 +256,24 @@ func TestUnattendedInitRequiresAReadyModelSourceWithoutADefault(t *testing.T) {
 			}
 			require.ErrorContains(t, err, "--model-source")
 			require.ErrorContains(t, err, "first, second")
+			if requested != "" {
+				require.ErrorContains(t, err, requested)
+				require.ErrorContains(t, err, "superplane model-sources list")
+			}
 			require.Empty(t, selected)
 		})
 	}
+}
+
+func TestUnattendedInitRejectsExplicitSourceBeforeAgentHandoff(t *testing.T) {
+	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/workspace-setups/check", r.URL.Path)
+		writeSetupSources(w, `{"browserSetupRequired":true,"connectable":[{"id":"claude-subscription"}]}`)
+	})
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "--model-source", "cursor-subscription"})
+	err := root.Execute()
+	require.ErrorContains(t, err, `model source "cursor-subscription" is not ready`)
+	require.ErrorContains(t, err, "superplane model-sources list")
 }
 
 const singleSetupSource = `{"ready":[{"id":"only","displayName":"Only source"}]}`
@@ -526,15 +588,15 @@ func writeInitFixture(t *testing.T, w http.ResponseWriter, created bool, source 
 		"branch": "trunk", "manifestPath": ".superplane/main.yml", "files": files,
 		"workspaceName": "Audit", "organizationName": "acme", "modelSource": source,
 	}
-	for _, identity := range repositoryIdentity {
-		for field, id := range identity {
-			result[field] = id
-		}
-	}
 	if created {
 		result["workspaceKey"] = "AUDIT"
 		result["factoryId"] = "factory"
 		result["workspaceUrl"] = "https://example.test/workspaces/factory"
+	}
+	for _, identity := range repositoryIdentity {
+		for field, id := range identity {
+			result[field] = id
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	require.NoError(t, json.NewEncoder(w).Encode(result))

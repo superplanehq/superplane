@@ -193,6 +193,31 @@ func HostFromModel(i *models.Integration) Host {
 	return host
 }
 
+// ConfirmedHostFromModel requires a GitHub connection with valid host data.
+// A missing host on a GitHub connection is the default, github.com.
+func ConfirmedHostFromModel(i *models.Integration) (Host, error) {
+	if i == nil || i.AppName != models.ProviderGitHub {
+		return Host{}, errors.New("a GitHub connection is required")
+	}
+	for _, property := range i.Properties {
+		if property.Name == PropertyHost {
+			return parseModelHost(property.Value)
+		}
+	}
+	return parseModelHost(i.Configuration.Data()[ConfigHost])
+}
+
+func parseModelHost(value any) (Host, error) {
+	if value == nil {
+		return DotCom(), nil
+	}
+	raw, ok := value.(string)
+	if !ok {
+		return Host{}, errors.New("invalid GitHub host")
+	}
+	return ParseHost(raw)
+}
+
 // HostFromFactoryOnboarding reads the GitHub host from the workspace VCS integration.
 // Empty onboarding or a missing integration is github.com.
 func HostFromFactoryOnboarding(tx *gorm.DB, orgID uuid.UUID, onboarding models.FactoryOnboardingConfig) (Host, error) {
@@ -361,7 +386,7 @@ func (h Host) InstallAppURLForOwner(owner, slug, state string) string {
 }
 
 func (h Host) ManifestConversionURL(code string) string {
-	return h.APIURL() + "app-manifests/" + strings.TrimSpace(code) + "/conversions"
+	return h.APIURL() + "app-manifests/" + url.PathEscape(strings.TrimSpace(code)) + "/conversions"
 }
 
 func (h Host) AppPermissionsURL(ownerType, owner, appSlug string) string {

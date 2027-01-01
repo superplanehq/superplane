@@ -37,9 +37,10 @@ problem. The cited line can be in another file. Later reviews can cite
 that line if it survives subsequent fixes, even if its line number changes.
 
 The automation checks the latest pull request and thread before it
-resolves a finding. It leaves human comments, threads with replies,
-and uncertain findings open. A clean review alone does not resolve a
-thread.
+resolves a finding. Replies do not prevent resolution. The reviewer
+leaves human comments and uncertain findings open. If someone reopens
+a thread after the reviewer records a resolution, the thread stays
+open. A clean review alone does not resolve a thread.
 
 Update the Address PR feedback built-in before you sync the new review
 automation. Older versions reject all fixes after the first round.

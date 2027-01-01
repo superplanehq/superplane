@@ -3,14 +3,21 @@ package canvases
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/configuration"
+	"github.com/superplanehq/superplane/pkg/configuration/canvasconfig"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/registry"
+	"github.com/superplanehq/superplane/pkg/yaml"
+	yamlv3 "gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
@@ -18,18 +25,20 @@ const CurrentStagingCannotBeDiscardedMessage = "current staging cannot be discar
 const StagedCanvasChangedMessage = "staged canvas changed"
 
 func PutCanvasStaging(ctx context.Context, db *gorm.DB, canvas *models.Canvas, operations []*pb.CanvasRepositoryFileOperation) (*pb.StagingSummary, error) {
-	return putCanvasStaging(ctx, db, canvas, operations, false, "")
+	return StageCanvasFiles(ctx, db, canvas, operations, StagingOptions{})
 }
 
 func PutCanvasStagingReplacingStale(ctx context.Context, db *gorm.DB, canvas *models.Canvas, operations []*pb.CanvasRepositoryFileOperation) (*pb.StagingSummary, error) {
-	return putCanvasStaging(ctx, db, canvas, operations, true, "")
+	return StageCanvasFiles(ctx, db, canvas, operations, StagingOptions{ReplaceIfStale: true})
 }
 
-func PutCanvasStagingMatchingCanvas(ctx context.Context, db *gorm.DB, canvas *models.Canvas, operations []*pb.CanvasRepositoryFileOperation, expectedCanvasYAML string) (*pb.StagingSummary, error) {
-	return putCanvasStaging(ctx, db, canvas, operations, false, expectedCanvasYAML)
+type StagingOptions struct {
+	Registry         *registry.Registry
+	ReplaceIfStale   bool
+	ExpectedRevision string
 }
 
-func putCanvasStaging(ctx context.Context, db *gorm.DB, canvas *models.Canvas, operations []*pb.CanvasRepositoryFileOperation, replaceIfStale bool, expectedCanvasYAML string) (*pb.StagingSummary, error) {
+func StageCanvasFiles(ctx context.Context, db *gorm.DB, canvas *models.Canvas, operations []*pb.CanvasRepositoryFileOperation, options StagingOptions) (*pb.StagingSummary, error) {
 	user, ok := authentication.GetUserIdFromMetadata(ctx)
 	if !ok {
 		return nil, grpcerrors.Unauthenticated(nil, "user not authenticated")
@@ -47,23 +56,58 @@ func putCanvasStaging(ctx context.Context, db *gorm.DB, canvas *models.Canvas, o
 			return grpcerrors.Internal(err, "failed to stage")
 		}
 
-		if expectedCanvasYAML != "" {
-			if err := requireCanvasYAMLUnchanged(tx, canvas, userID, expectedCanvasYAML); err != nil {
-				return err
+		liveVersion, err := models.FindLiveCanvasVersionInTransaction(tx, canvas.ID)
+		if err != nil {
+			return grpcerrors.Internal(err, "failed to load live version")
+		}
+		rows, err := models.ListStagedFilesForUser(tx, canvas.ID, userID)
+		if err != nil {
+			return grpcerrors.Internal(err, "failed to load staging")
+		}
+		if options.ExpectedRevision != "" && models.CanvasDraftRevision(liveVersion.ID, rows) != options.ExpectedRevision {
+			return grpcerrors.FailedPrecondition(nil, StagedCanvasChangedMessage)
+		}
+
+		if len(rows) > 0 {
+			current := rows[0].BaseVersionID == liveVersion.ID
+			if current && options.ReplaceIfStale {
+				return grpcerrors.FailedPrecondition(nil, CurrentStagingCannotBeDiscardedMessage)
+			}
+			if !current {
+				if !options.ReplaceIfStale {
+					return grpcerrors.FailedPrecondition(nil, "stale staging cannot be updated")
+				}
+				if err := models.DiscardStagedFilesForUser(tx, canvas.ID, userID, nil); err != nil {
+					return grpcerrors.Internal(err, "failed to discard staging")
+				}
+				rows = nil
 			}
 		}
 
-		baseVersionID, err := stagingBaseVersionID(tx, canvas, userID, replaceIfStale)
-		if err != nil {
-			return err
-		}
-
+		seen := map[string]bool{}
 		for _, operation := range validated {
+			if seen[operation.path] {
+				return grpcerrors.InvalidArgument(nil, "duplicate staged file path")
+			}
+			seen[operation.path] = true
+			if operation.path == CanvasYAMLRepositoryPath {
+				operation.content, err = resolveCanvasKeepMarkers(options.Registry, canvas, liveVersion, rows, operation.content)
+				if err != nil {
+					return grpcerrors.InvalidArgument(nil, err.Error())
+				}
+				if slices.ContainsFunc(rows, func(row models.WorkflowStagedFile) bool { return row.Path == operation.path }) &&
+					matchesLiveCanvas(canvas, liveVersion, operation.content) {
+					if err := models.DiscardStagedFilesForUser(tx, canvas.ID, userID, []string{operation.path}); err != nil {
+						return grpcerrors.Internal(err, "failed to discard reverted canvas changes")
+					}
+					continue
+				}
+			}
 			if _, err := models.UpsertStagedFile(
 				tx,
 				canvas.ID,
 				userID,
-				baseVersionID,
+				liveVersion.ID,
 				canvas.OrganizationID,
 				operation.path,
 				operation.content,
@@ -90,60 +134,83 @@ func putCanvasStaging(ctx context.Context, db *gorm.DB, canvas *models.Canvas, o
 	return buildStagingSummary(canvas, rows), nil
 }
 
-func requireCanvasYAMLUnchanged(db *gorm.DB, canvas *models.Canvas, userID uuid.UUID, expectedCanvasYAML string) error {
-	liveVersion, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+func matchesLiveCanvas(canvas *models.Canvas, version *models.CanvasVersion, content string) bool {
+	draft, err := yaml.CanvasFromYAML([]byte(content))
 	if err != nil {
-		return grpcerrors.Internal(err, "failed to load live version")
+		return false
 	}
-
-	stagedFiles, err := models.ListStagedFilesForUser(db, canvas.ID, userID)
+	liveYAML, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, version)
 	if err != nil {
-		return grpcerrors.Internal(err, "failed to load staging")
+		return false
 	}
-
-	current, err := effectiveSpecYAML(canvas, liveVersion, canvas.OrganizationID.String(), stagedFiles, CanvasYAMLRepositoryPath)
-	if err != nil {
-		return err
+	live, err := yaml.CanvasFromYAML([]byte(liveYAML))
+	if err != nil || draft.Metadata.Name != live.Metadata.Name || draft.Metadata.Description != live.Metadata.Description {
+		return false
 	}
-	if current != expectedCanvasYAML {
-		return grpcerrors.FailedPrecondition(nil, StagedCanvasChangedMessage)
-	}
-
-	return nil
+	// Compare the restored settings. Redacted YAML cannot distinguish credential replacements.
+	return slices.EqualFunc(draft.Spec.Nodes, live.Spec.Nodes, func(a, b yaml.Node) bool {
+		a.ErrorMessage, a.WarningMessage, a.Metadata = nil, nil, nil
+		b.ErrorMessage, b.WarningMessage, b.Metadata = nil, nil, nil
+		if len(a.Configuration) == 0 {
+			a.Configuration = nil
+		}
+		if len(b.Configuration) == 0 {
+			b.Configuration = nil
+		}
+		if a.Integration != nil && b.Integration != nil && a.Integration.ID != "" && a.Integration.ID == b.Integration.ID {
+			a.Integration, b.Integration = nil, nil
+		}
+		return reflect.DeepEqual(a, b)
+	}) && slices.Equal(draft.Spec.Edges, live.Spec.Edges)
 }
 
-func stagingBaseVersionID(db *gorm.DB, canvas *models.Canvas, userID uuid.UUID, replaceIfStale bool) (uuid.UUID, error) {
-	liveVersion, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+func resolveCanvasKeepMarkers(reg *registry.Registry, canvas *models.Canvas, version *models.CanvasVersion, rows []models.WorkflowStagedFile, content string) (string, error) {
+	var raw any
+	if err := yamlv3.Unmarshal([]byte(content), &raw); err != nil {
+		return "", fmt.Errorf("invalid canvas YAML")
+	}
+	if configuration.RejectKeepMarkers("", raw) == nil {
+		// Marker-free drafts can be incomplete. Commit performs normal YAML validation.
+		return content, nil
+	}
+	draft, err := yaml.CanvasDraftFromYAML([]byte(content))
 	if err != nil {
-		return uuid.Nil, grpcerrors.Internal(err, "failed to load live version")
+		return "", fmt.Errorf("invalid canvas YAML with saved value markers")
 	}
-
-	stagedFiles, err := models.ListStagedFilesForUser(db, canvas.ID, userID)
+	baseline, err := effectiveSpecYAML(canvas, version, canvas.OrganizationID.String(), rows, CanvasYAMLRepositoryPath)
 	if err != nil {
-		return uuid.Nil, grpcerrors.Internal(err, "failed to load staging")
+		return "", fmt.Errorf("cannot load draft base")
 	}
-
-	if len(stagedFiles) == 0 {
-		return liveVersion.ID, nil
+	stored, err := yaml.CanvasDraftFromYAML([]byte(baseline))
+	if err != nil {
+		return "", fmt.Errorf("cannot load draft base")
 	}
-
-	baseVersionID := stagedFiles[0].BaseVersionID
-	if baseVersionID == liveVersion.ID {
-		if replaceIfStale {
-			return uuid.Nil, grpcerrors.FailedPrecondition(nil, CurrentStagingCannotBeDiscardedMessage)
+	byID := map[string]models.Node{}
+	ambiguous := map[string]bool{}
+	for _, node := range stored.Nodes() {
+		if _, exists := byID[node.ID]; exists {
+			ambiguous[node.ID] = true
 		}
-		return baseVersionID, nil
+		byID[node.ID] = node
 	}
-
-	if !replaceIfStale {
-		return uuid.Nil, grpcerrors.FailedPrecondition(nil, "stale staging cannot be updated")
+	scope := canvasconfig.Scope{CanvasID: canvas.ID, VersionID: version.ID}
+	seen := map[string]bool{}
+	for i := range draft.Spec.Nodes {
+		node := &draft.Spec.Nodes[i]
+		if seen[node.ID] || ambiguous[node.ID] {
+			return "", fmt.Errorf("ambiguous node %q", node.ID)
+		}
+		seen[node.ID] = true
+		node.Configuration, err = canvasconfig.RestoreNode(reg, scope, node.Model(), byID[node.ID])
+		if err != nil {
+			return "", err
+		}
 	}
-
-	if err := models.DiscardStagedFilesForUser(db, canvas.ID, userID, nil); err != nil {
-		return uuid.Nil, grpcerrors.Internal(err, "failed to discard staging")
+	resolved, err := draft.ToYAML()
+	if err != nil || yamlv3.Unmarshal([]byte(resolved), &raw) != nil || configuration.RejectKeepMarkers("", raw) != nil {
+		return "", fmt.Errorf("invalid canvas YAML with saved value markers")
 	}
-
-	return liveVersion.ID, nil
+	return resolved, nil
 }
 
 type stagedSpecOperation struct {

@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/models/factory"
@@ -20,7 +19,6 @@ import (
 
 func TestTaskLabels(t *testing.T) {
 	r := support.Setup(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 	db := database.DB(ctx)
 	org := r.Organization.ID.String()
@@ -85,6 +83,10 @@ func TestTaskLabels(t *testing.T) {
 	catalog, err = ListTaskLabels(ctx, org, lookup)
 	require.NoError(t, err)
 	require.Empty(t, catalog.Labels)
+	_, err = UpdateWorkOrderLabels(ctx, org, &pb.UpdateWorkOrderLabelsRequest{
+		FactoryId: other.ID.String(), OrderId: second.Id, Remove: []string{"security"},
+	})
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
 	order, err := f.FindWorkOrderByRef(db, first.Id)
 	require.NoError(t, err)
 	events, err := order.ListEvents(db, 0, nil)
@@ -106,7 +108,6 @@ func TestTaskLabels(t *testing.T) {
 func TestDeleteTaskLabel(t *testing.T) {
 	r := support.Setup(t)
 	org := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	f, err := models.CreateFactory(database.DB(ctx), org, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -132,49 +133,4 @@ func TestDeleteTaskLabel(t *testing.T) {
 	require.Empty(t, task.Order.Labels)
 	_, err = DeleteTaskLabel(ctx, org.String(), req)
 	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
-}
-
-func TestTaskLabelsFeatureGate(t *testing.T) {
-	r := support.Setup(t)
-	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
-	db := database.DB(ctx)
-	org := r.Organization.ID
-	f, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
-	require.NoError(t, err)
-	id := f.ID.String()
-	create := &pb.CreateWorkOrderRequest{FactoryId: id, Title: "Classify", Labels: []string{"Security"}}
-	_, err = CreateWorkOrder(ctx, org.String(), create)
-	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
-	count, err := f.CountWorkOrders(db, models.ListFactoryWorkOrdersFilters{})
-	require.NoError(t, err)
-	require.Zero(t, count)
-	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
-	created, err := CreateWorkOrder(ctx, org.String(), create)
-	require.NoError(t, err)
-	require.Len(t, created.Order.Labels, 1)
-	task := created.Order.Id
-	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
-	_, err = UpdateWorkOrderLabels(ctx, org.String(), &pb.UpdateWorkOrderLabelsRequest{FactoryId: id, OrderId: task, Remove: []string{"Security"}})
-	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
-	_, err = DeleteTaskLabel(ctx, org.String(), &pb.DeleteTaskLabelRequest{FactoryId: id, LabelId: created.Order.Labels[0].Id})
-	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
-	_, err = ListTaskLabels(ctx, org.String(), &pb.ListTaskLabelsRequest{FactoryId: id})
-	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
-	_, err = ListWorkOrders(ctx, org.String(), &pb.ListWorkOrdersRequest{FactoryId: id, LabelIds: []string{created.Order.Labels[0].Id}})
-	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
-	result, err := ListWorkOrders(ctx, org.String(), &pb.ListWorkOrdersRequest{FactoryId: id})
-	require.NoError(t, err)
-	require.Len(t, result.Orders, 1)
-	require.Empty(t, result.Orders[0].Labels)
-	require.Zero(t, result.Orders[0].LabelsRevision)
-	events, err := ListWorkOrderEvents(ctx, org.String(), &pb.ListWorkOrderEventsRequest{FactoryId: id, OrderId: task}, true)
-	require.NoError(t, err)
-	for _, event := range events.Events {
-		require.NotEqual(t, factory.EventTypeOrderLabelsUpdated, event.Type)
-	}
-	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
-	detail, err := DescribeWorkOrder(ctx, org.String(), &pb.DescribeWorkOrderRequest{FactoryId: id, OrderId: task})
-	require.NoError(t, err)
-	require.Len(t, detail.Order.Labels, 1)
-	require.Equal(t, created.Order.Labels[0].Id, detail.Order.Labels[0].Id)
 }

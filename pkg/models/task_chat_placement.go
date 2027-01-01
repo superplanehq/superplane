@@ -775,7 +775,7 @@ func createPlacementDispatch(tx *gorm.DB, line *FactoryLine, order *FactoryWorkO
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := tx.Create(dispatch).Error; err != nil {
+	if err := dispatch.create(tx); err != nil {
 		return nil, err
 	}
 	return dispatch, nil

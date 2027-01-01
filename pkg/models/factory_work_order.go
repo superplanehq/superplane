@@ -712,10 +712,10 @@ func (o *FactoryWorkOrder) LockForUpdate(tx *gorm.DB) error {
 	if err != nil {
 		return err
 	}
-	if o.Labels == nil {
-		locked.LabelsRevision = 0
-	} else if err := loadTaskLabels(tx, &locked); err != nil {
-		return err
+	if o.Labels != nil {
+		if err := loadTaskLabels(tx, &locked); err != nil {
+			return err
+		}
 	}
 	*o = locked
 	return nil
@@ -831,12 +831,8 @@ func (o *FactoryWorkOrder) ListAssignees(tx *gorm.DB) ([]FactoryWorkOrderAssigne
 }
 
 func (o *FactoryWorkOrder) visibleEvents(tx *gorm.DB) *gorm.DB {
-	query := tx.Model(&FactoryWorkOrderEvent{}).Where("work_order_id = ?", o.ID)
-	// Exclude label events before the page limit and count when labels are unavailable.
-	if o.Labels == nil {
-		return query.Where("type <> ?", factory.EventTypeOrderLabelsUpdated)
-	}
-	return query
+	return tx.Model(&FactoryWorkOrderEvent{}).
+		Where("work_order_id = ? AND type <> ?", o.ID, factory.EventTypeOrderColumnEntered)
 }
 
 func (o *FactoryWorkOrder) ListEvents(tx *gorm.DB, limit int, before *time.Time) ([]FactoryWorkOrderEvent, error) {

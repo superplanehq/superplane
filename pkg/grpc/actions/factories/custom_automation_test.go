@@ -532,6 +532,78 @@ func TestBacklogCustomAutomationLifecycle(t *testing.T) {
 	require.Error(t, err, "tasks from another factory are not eligible")
 }
 
+func TestCustomAutomationReviewerUpdatesCustomStage(t *testing.T) {
+	agent := &intakeAgent{Component: "runnerClaudeCode"}
+	extra := checkoutEnvironmentVar("EXTRA", "keep")
+	saved := models.Node{
+		ID:  customAutomationPRUpdatedRunnerID,
+		Ref: models.NodeRef{Component: &models.ComponentRef{Name: agent.component()}},
+		Configuration: map[string]any{
+			models.EnableReviewerField: true,
+			"environment":              []any{extra, checkoutEnvironmentVar(" REVIEW_MIN_SEVERITY ", automationInputLiteral("P2"))},
+		},
+	}
+	settings := &customAutomationSettings{
+		Agent: agent, EnableReviewer: true,
+		reviewInputs: map[string]string{"minimum_severity": "P3"},
+	}
+	edited := editCustomStagePRBranchNode(saved, []models.Node{saved}, settings)
+	require.ElementsMatch(t, []any{extra, checkoutEnvironmentVar("REVIEW_MIN_SEVERITY", automationInputLiteral("P3"))}, edited.Configuration["environment"])
+	form := &customAutomationSettings{Agent: agent}
+	retained := editCustomStagePRBranchNode(edited, []models.Node{edited}, form)
+	require.Equal(t, true, retained.Configuration[models.EnableReviewerField])
+	require.Equal(t, edited.Configuration["environment"], retained.Configuration["environment"])
+
+	settings.previousReviewInputs = []string{"minimum_severity"}
+	settings.reviewInputs = map[string]string{}
+	removed := editCustomStagePRBranchNode(edited, []models.Node{edited}, settings)
+	require.Equal(t, []any{extra}, removed.Configuration["environment"])
+
+	settings.EnableReviewer = false
+	disabled := editCustomStagePRBranchNode(edited, []models.Node{edited}, settings)
+	require.NotContains(t, disabled.Configuration, models.EnableReviewerField)
+	require.Equal(t, []any{extra}, disabled.Configuration["environment"])
+}
+
+func TestCustomAutomationReviewerPreservesCanvasSeverity(t *testing.T) {
+	agent := &intakeAgent{Component: "runnerClaudeCode"}
+	threshold := checkoutEnvironmentVar("REVIEW_MIN_SEVERITY", "low")
+	saved := models.Node{
+		ID:  customAutomationPRUpdatedRunnerID,
+		Ref: models.NodeRef{Component: &models.ComponentRef{Name: agent.component()}},
+		Configuration: map[string]any{
+			models.EnableReviewerField: true,
+			"environment":              []any{threshold},
+		},
+	}
+	settings := &customAutomationSettings{
+		Agent: agent, EnableReviewer: true,
+		reviewInputs: map[string]string{"review_instructions": "Check for regressions."},
+	}
+	edited := editCustomStagePRBranchNode(saved, []models.Node{saved}, settings)
+	require.Contains(t, edited.Configuration["environment"], threshold)
+}
+
+func TestCustomAutomationImplementReviewerKeepsInputs(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
+	settings, err := parseCustomAutomationSettings(db, factory, &pb.FactoryCustomAutomation_Settings{
+		StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC,
+		Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
+		Steps:     []*pb.FactoryCustomAutomation_Step{{Name: "Check", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "superplane task review collect"}},
+	})
+	require.NoError(t, err)
+	settings.ColumnKey = models.CanvasColumnKeyImplement
+	settings.EnableReviewer = true
+	settings.reviewInputs = map[string]string{"minimum_severity": "P1"}
+	doc, err := buildCustomAutomationCanvas(db, factory, "Check task", settings)
+	require.NoError(t, err)
+	require.Contains(t, doc.Spec.Nodes[1].Configuration["environment"], checkoutEnvironmentVar("REVIEW_MIN_SEVERITY", automationInputLiteral("P1")))
+}
+
 func TestTaskCustomAutomationCheckoutExpressions(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
@@ -937,6 +1009,120 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	})
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"acme/app", "acme/web", "acme/app"}, startedRepositories(), "an automation saved for one repository must not check out another repository's pull request")
+	api.Draft = github.Ptr(true)
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
+	})
+	require.NoError(t, err)
+	require.Len(t, startedRepositories(), 4, "ordinary Verify tasks may run on drafts")
+
+	// A link from another automation cannot select a PR for this review.
+	foreignID := events[0].RunID.String()
+	automationID = createReviewCheckAutomation(t, r, db, factory).String()
+	web.Draft = github.Ptr(true)
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
+	})
+	require.ErrorContains(t, err, "draft")
+	require.Empty(t, startedRepositories())
+	api.Draft = github.Ptr(false)
+	web.Draft = github.Ptr(false)
+	started, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
+	})
+	require.NoError(t, err)
+	require.Len(t, started.RunIds, 2)
+	require.NoError(t, db.Where("workflow_id = ?", automationID).Find(&events).Error)
+	require.Len(t, events, 2)
+	// A review link identifies one PR, even when its task has several.
+	req := &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, ReviewRunId: foreignID,
+	}
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
+	require.Error(t, err)
+	// The check URL is available once its node executes. A webhook run
+	// can have a root event without a pull request activity record.
+	check := support.CreateCanvasNodeExecution(t, uuid.MustParse(automationID), reviewCheckNodeID, events[0].ID, events[0].ID)
+	req.ReviewRunId = check.RunID.String()
+	req.WorkOrderId = handOff.Order.GetId()
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
+	require.Error(t, err)
+	req.WorkOrderId = ""
+
+	// Restoring the publisher creates a new node. The link on the earlier
+	// GitHub check must still point to exactly one pull request.
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: deps}}
+	id := uuid.MustParse(automationID)
+	saved, err := service.Read(ctx, r.Organization.ID, id)
+	require.NoError(t, err)
+	disabled := strings.Replace(saved.YAML, "publish_review_check: true", "publish_review_check: false", 1)
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, disabled, nil)
+	require.NoError(t, err)
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
+	require.ErrorContains(t, err, "no longer publishes")
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, saved.YAML, nil)
+	require.NoError(t, err)
+
+	api.Head.SHA = github.Ptr("updated-api")
+	web.Head.SHA = github.Ptr("updated-web")
+	retried, err := RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	require.Len(t, retried.RunIds, 1)
+	require.Len(t, startedRepositories(), 3)
+	var retry models.CanvasEvent
+	require.NoError(t, db.First(&retry, "id = ?", retried.EventId).Error)
+	payload := models.RootEventSourcePayload(retry.Data.Data()).(map[string]any)
+	prior := models.RootEventSourcePayload(events[0].Data.Data()).(map[string]any)
+	require.Equal(t, prior["repository"], payload["repository"])
+	trigger, err = models.FindCanvasNode(db, uuid.MustParse(automationID), customAutomationTriggerID)
+	require.NoError(t, err)
+	// A force-push can restore a head that was reviewed against another base.
+	payload["action"] = "synchronize"
+	for _, base := range []string{"old-base", "new-base"} {
+		payload["pull_request"].(map[string]any)["base"] = map[string]any{"sha": base}
+		for _, want := range []bool{true, false} {
+			_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+			require.NoError(t, err)
+			require.Equal(t, want, created)
+		}
+	}
+	// Attaching a second PR to the task replays the first PR as an opened snapshot.
+	payload["action"] = "opened"
+	pull := payload["pull_request"].(map[string]any)
+	pull["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+	canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, trigger.WorkflowID)
+	require.NoError(t, err)
+	snapshot := customAutomationStart{payloadType: "github.pullRequest", payload: payload}
+	duplicate, err := emitCustomAutomationStart(db, canvas, trigger, snapshot, true)
+	require.NoError(t, err)
+	require.Nil(t, duplicate)
+	// A real push to another commit and back must produce both events.
+	payload["action"] = "synchronize"
+	head := pull["head"].(map[string]any)
+	for _, sha := range []any{"next", head["sha"]} {
+		head["sha"] = sha
+		_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+		require.NoError(t, err)
+		require.True(t, created)
+	}
+	for _, action := range []string{"ready_for_review", "edited"} {
+		payload["action"] = action
+		if action == "edited" {
+			payload["changes"] = map[string]any{"title": map[string]any{"from": "old title"}}
+			_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+			require.NoError(t, err)
+			require.False(t, created)
+			payload["changes"] = map[string]any{"base": map[string]any{"ref": map[string]any{"from": "main"}}}
+		}
+		for _, want := range []bool{true, false} {
+			_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+			require.NoError(t, err)
+			require.Equal(t, want, created)
+		}
+	}
+	repo := payload["repository"].(map[string]any)["full_name"].(string)
+	require.Equal(t, map[string]string{"acme/app": "updated-api", "acme/web": "updated-web"}[repo],
+		payload["pull_request"].(map[string]any)["head"].(map[string]any)["sha"])
 }
 
 func TestCustomAutomationGraphUsesProviderAndFocusedSettings(t *testing.T) {

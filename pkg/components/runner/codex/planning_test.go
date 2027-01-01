@@ -10,7 +10,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner/codex"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
@@ -93,8 +92,6 @@ func TestCodexFiniteSubscriptionPlanningRequiresOptIn(t *testing.T) {
 		require.Fail(t, "runner authorization is missing")
 		return false
 	}
-	require.False(t, labels(nil))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
 	require.True(t, labels(nil))
 	require.False(t, labels(task.Environment))
 }

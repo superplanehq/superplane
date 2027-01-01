@@ -259,7 +259,7 @@ func (l *FactoryLine) dispatchStageWithOptions(tx *gorm.DB, order *FactoryWorkOr
 			return nil, nil, err
 		}
 	}
-	if err := tx.Clauses(clause.Returning{}).Create(dispatch).Error; err != nil {
+	if err := dispatch.create(tx); err != nil {
 		return nil, nil, err
 	}
 	results, err := dispatch.startInitialStage(tx, order, startIndex, subscriptions)
@@ -351,7 +351,7 @@ func (l *FactoryLine) RecordPassedStageWithoutRun(
 		dispatch.Model = strings.TrimSpace(startOptions[0].Model)
 		dispatch.ThinkingLevel = strings.TrimSpace(startOptions[0].ThinkingLevel)
 	}
-	if err := tx.Clauses(clause.Returning{}).Create(dispatch).Error; err != nil {
+	if err := dispatch.create(tx); err != nil {
 		return nil, nil, err
 	}
 
@@ -680,6 +680,13 @@ func (l *FactoryWorkOrderLineDispatch) Reactivate(tx *gorm.DB) error {
 	}).Error
 }
 
+func (l *FactoryWorkOrderLineDispatch) create(tx *gorm.DB) error {
+	if err := tx.Clauses(clause.Returning{}).Create(l).Error; err != nil {
+		return err
+	}
+	return l.recordColumnEntry(tx, l.CreatedAt, true)
+}
+
 func (l *FactoryWorkOrderLineDispatch) EnterStage(tx *gorm.DB, stageKey string) error {
 	if l.CurrentStageKey == stageKey {
 		return nil
@@ -696,7 +703,28 @@ func (l *FactoryWorkOrderLineDispatch) EnterStage(tx *gorm.DB, stageKey string) 
 		l.PlacementStepIndex = nil
 		updates["placement_step_index"] = nil
 	}
-	return tx.Model(l).Updates(updates).Error
+	if err := tx.Model(l).Updates(updates).Error; err != nil {
+		return err
+	}
+	return l.recordColumnEntry(tx, now, false)
+}
+
+// Record entries before admission. A column can queue work or wait for
+// manual review without starting an execution.
+func (l *FactoryWorkOrderLineDispatch) recordColumnEntry(tx *gorm.DB, at time.Time, initial bool) error {
+	if l.CurrentStageKey == "" {
+		return nil
+	}
+	event, err := newWorkOrderEvent(l.WorkOrderID, factory.EventTypeOrderColumnEntered, factory.WorkOrderColumnEntered{
+		DispatchID: l.ID,
+		ColumnKey:  l.CurrentStageKey,
+		Initial:    initial,
+	})
+	if err != nil {
+		return err
+	}
+	event.CreatedAt = at
+	return tx.Create(event).Error
 }
 
 func (l *FactoryWorkOrderLineDispatch) Finish(tx *gorm.DB, result string) error {

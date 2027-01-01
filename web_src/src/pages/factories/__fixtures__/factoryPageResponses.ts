@@ -1,7 +1,6 @@
 import type {
   SuperplaneOrganizationsFleet,
   SuperplaneOrganizationsRunner,
-  FactoriesDescribeFactoryVelocityResponse,
   FactoriesDescribeFactorySpendResponse,
   FactoriesDescribeFactoryHealthResponse,
   FactoriesDescribeFactoryMetricVelocityResponse,
@@ -46,7 +45,6 @@ import {
   type StorybookUsageReport,
 } from "./usageReportFixtures";
 import { DEFAULT_USAGE_HISTORY_ROWS } from "./usageHistoryFixtures";
-import { DEFAULT_FACTORY_VELOCITY } from "./velocityReportFixtures";
 import {
   ACME_ONBOARDING_FACTORY_ID,
   ACME_ONBOARDING_FACTORY_URL_ID,
@@ -354,11 +352,6 @@ export interface FactoriesFixture {
   metricVelocityByFactoryId?: Record<string, FactoriesDescribeFactoryMetricVelocityResponse>;
   /** Paginated task-run spend for Organization Usage. */
   usageHistoryByFactoryId?: Record<string, FactoriesWorkOrderRunUsageRow[]>;
-  /**
-   * Velocity reports keyed by factory, then by requested period in days. A
-   * period without an entry falls back to the empty report.
-   */
-  velocityByFactoryId?: Record<string, Record<number, FactoriesDescribeFactoryVelocityResponse>>;
   organizationWorkspaceUsage?: StorybookUsageReport;
   organizationSpendingReport?: StorybookSpendingReport;
   organizationCreditGrants?: Array<{
@@ -480,9 +473,6 @@ export const defaultFactoriesFixture: FactoriesFixture = {
     [PRIMARY_FACTORY_ID]: DEFAULT_USAGE_HISTORY_ROWS,
     [EMPTY_FACTORY_ID]: [],
     [ACME_ONBOARDING_FACTORY_ID]: [],
-  },
-  velocityByFactoryId: {
-    [PRIMARY_FACTORY_ID]: DEFAULT_FACTORY_VELOCITY,
   },
   organizationWorkspaceUsage: DEFAULT_FACTORY_USAGE,
   organizationSpendingReport: DEFAULT_ORG_SPENDING_REPORT,

@@ -263,7 +263,7 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
   }
 
   function captureFailure(error) {
-    if (sdkSummary || !planning || !error) return;
+    if (sdkSummary || !error) return;
     const raw = typeof error === "string" ? error : error.message || error.code;
     if (typeof raw !== "string") return;
     const safe = sanitizeDiagnostic(raw, redactionEnv).trim();
@@ -280,7 +280,7 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
     if (run.error?.status) failureReason ??= cursorFailure(run.error);
     captureFailure(event.message);
     captureFailure(run.error);
-    if (sdkSummary || canceled || !planning) return;
+    if (sdkSummary || canceled) return;
 
     // A status can arrive before the SDK makes its error details available.
     // Give wait() or the next stream error a brief chance to supply the cause.

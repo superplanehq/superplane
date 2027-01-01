@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/automationspec"
@@ -51,10 +52,22 @@ func RunFactoryCustomAutomation(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
 	}
-	if strings.TrimSpace(req.GetWorkOrderId()) == "" {
+	orderID := strings.TrimSpace(req.GetWorkOrderId())
+	var target uuid.UUID
+	if req.GetReviewRunId() != "" {
+		if orderID != "" {
+			return nil, factoryErrorToStatus(invalidArgument("select a review run or a task"), "failed to run custom automation")
+		}
+		pr, err := reviewRunPullRequest(db, factory, canvas, req.GetReviewRunId())
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to retrigger review")
+		}
+		orderID, target = pr.WorkOrderID.String(), pr.ID
+	}
+	if orderID == "" {
 		return startColumnCustomAutomation(db, canvas)
 	}
-	order, err := findWorkOrder(db, factory, req.GetWorkOrderId())
+	order, err := findWorkOrder(db, factory, orderID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
 	}
@@ -65,11 +78,14 @@ func RunFactoryCustomAutomation(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
 	}
+	if target != uuid.Nil && findReviewPublisher(version.Nodes) == nil {
+		return nil, factoryErrorToStatus(invalidArgument("automation no longer publishes a review check"), "failed to retrigger review")
+	}
 	if !customAutomationAllowsManualStart(version) {
 		return nil, factoryErrorToStatus(invalidArgument("automation does not use manual start"), "failed to run custom automation")
 	}
 
-	events, err := startCustomAutomation(ctx, db, deps, factory, canvas, order, false)
+	events, err := startCustomAutomation(ctx, db, deps, factory, canvas, order, false, target)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
 	}
@@ -88,6 +104,26 @@ func RunFactoryCustomAutomation(
 		EventId: events[0].ID.String(),
 		RunIds:  runIDs,
 	}, nil
+}
+
+// Resolve the target from the stored run. A task can have multiple pull requests.
+func reviewRunPullRequest(db *gorm.DB, factory *models.Factory, canvas *models.Canvas, id string) (*models.FactoryPullRequest, error) {
+	runID, err := uuid.Parse(id)
+	if err != nil || canvas.ColumnKey == nil || *canvas.ColumnKey != models.CanvasColumnKeyVerify {
+		return nil, invalidArgument("select a Verify review run")
+	}
+	run, err := models.FindCanvasRunInTransaction(db, canvas.ID, runID)
+	if err != nil {
+		return nil, err
+	}
+	prID, err := automationRunPullRequestID(db, factory, run)
+	if err != nil {
+		return nil, err
+	}
+	if prID == uuid.Nil {
+		return nil, invalidArgument("the review run has no linked pull request")
+	}
+	return factory.FindPullRequest(db, models.FactoryPullRequestLookup{ID: prID})
 }
 
 // StartAutomaticCustomAutomations starts all automatic Verify automations
@@ -124,7 +160,7 @@ func StartAutomaticCustomAutomations(
 		if taskCustomAutomationEntryID(version, "automatic") == "" {
 			continue
 		}
-		events, err := startCustomAutomation(ctx, db, deps, factory, canvas, order, true)
+		events, err := startCustomAutomation(ctx, db, deps, factory, canvas, order, true, uuid.Nil)
 		if err != nil {
 			return err
 		}
@@ -313,6 +349,7 @@ func startCustomAutomation(
 	canvas *models.Canvas,
 	order *models.FactoryWorkOrder,
 	automatic bool,
+	target uuid.UUID,
 ) ([]*models.CanvasEvent, error) {
 	column := ""
 	if canvas.ColumnKey != nil {
@@ -346,7 +383,7 @@ func startCustomAutomation(
 		return nil, grpcFailedPrecondition("The task has no pull request.")
 	}
 	openPullRequests := slices.DeleteFunc(slices.Clone(pullRequests), func(pullRequest models.FactoryPullRequest) bool {
-		return pullRequest.State != models.FactoryPullRequestStateOpen
+		return pullRequest.State != models.FactoryPullRequestStateOpen || (target != uuid.Nil && pullRequest.ID != target)
 	})
 	if len(openPullRequests) == 0 {
 		return nil, grpcFailedPrecondition("The pull request is not open.")
@@ -388,9 +425,18 @@ func startCustomAutomation(
 		if err != nil {
 			return nil, err
 		}
-		starts = append(starts, customAutomationStart{
-			dedupKey: openPullRequests[i].ID.String() + "|" + revision, payloadType: payloadType, payload: payload,
-		})
+		key := openPullRequests[i].ID.String() + "|" + revision
+		if findReviewPublisher(version.Nodes) != nil {
+			if checksStartupExcludesDraft(trigger, openPullRequests[i].Provider, payload) {
+				continue
+			}
+			// Use the webhook policy so startup and delivery share the same comparison key.
+			key = ""
+		}
+		starts = append(starts, customAutomationStart{dedupKey: key, payloadType: payloadType, payload: payload})
+	}
+	if len(starts) == 0 && !automatic {
+		return nil, grpcFailedPrecondition("All matching pull requests are drafts.")
 	}
 	events := make([]*models.CanvasEvent, 0, len(starts))
 	err = db.Transaction(func(tx *gorm.DB) error {

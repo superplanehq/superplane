@@ -9,14 +9,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 )
 
 func TestFactoryLoadHealth(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	org, user, f := setupFactoryWithUser(t, "health")
-	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
 	secondary := createOrgUser(t, org.ID, "secondary").ID
 	task, err := f.CreateWorkOrder(db, "Fix tests", "", &user, []uuid.UUID{user, secondary}, nil)
 	require.NoError(t, err)
@@ -95,7 +93,7 @@ func TestFactoryLoadHealth(t *testing.T) {
 	charge(independent, from, 650, &independentExecution.ID)
 	charge(failed, until, 5, &execution.ID)
 
-	report, err := f.LoadHealth(db, from, until, true)
+	report, err := f.LoadHealth(db, from, until)
 	require.NoError(t, err)
 	require.Len(t, report.Runs, 5)
 	require.Equal(t, &task.ID, report.Runs[0].TaskID)
@@ -126,12 +124,12 @@ func TestFactoryLoadHealth(t *testing.T) {
 	require.Equal(t, FactoryWorkOrderStateOpen, row.Events[1].State)
 	require.Empty(t, row.Events[1].Result)
 
-	next, err := f.LoadHealth(db, until.Add(time.Hour), until.Add(2*time.Hour), false)
+	next, err := f.LoadHealth(db, until.Add(time.Hour), until.Add(2*time.Hour))
 	require.NoError(t, err)
 	require.Empty(t, next.Runs)
 	require.Equal(t, canvas.Name, next.Automations[canvas.ID])
 	require.Len(t, next.Tasks, 1)
-	require.Empty(t, next.Tasks[0].Labels)
+	require.Equal(t, []string{"Tests"}, next.Tasks[0].Labels)
 
 	t.Run("filter failed runs before taking a page", func(t *testing.T) {
 		unassigned, err := f.CreateWorkOrder(db, "Fix build", "", &user, nil, nil)
@@ -179,7 +177,7 @@ func TestFactoryLoadHealth(t *testing.T) {
 		require.Equal(t, row.Key, page[0].TaskKey)
 		require.Equal(t, canvas.Name, page[0].AutomationName)
 
-		updated, err := f.LoadHealth(db, from, until, true)
+		updated, err := f.LoadHealth(db, from, until)
 		require.NoError(t, err)
 		require.Contains(t, updated.Runs, inheritedRun)
 
@@ -207,7 +205,7 @@ func TestFactoryLoadHealth(t *testing.T) {
 		charge(handled, beforeChild, 30, &independentExecution.ID)
 		charge(handled, from, 20, &independentExecution.ID)
 		charge(paid, from, 70, &independentExecution.ID)
-		report, err := f.LoadHealth(db, from, until, false)
+		report, err := f.LoadHealth(db, from, until)
 		require.NoError(t, err)
 		costs := make(map[uuid.UUID]int64)
 		for _, r := range report.Runs {
@@ -238,7 +236,7 @@ func TestFactoryLoadHealth(t *testing.T) {
 	t.Run("an older failure keeps its cost outside the report window", func(t *testing.T) {
 		earlier := run(CanvasRunResultFailed, from.Add(-time.Second), &failed, false)
 		charge(earlier, start, 40, &execution.ID)
-		report, err := f.LoadHealth(db, from, until, false)
+		report, err := f.LoadHealth(db, from, until)
 		require.NoError(t, err)
 		parent := slices.IndexFunc(report.Runs, func(r FactoryHealthRun) bool { return r.ID == failed })
 		require.NotEqual(t, -1, parent)
@@ -250,7 +248,6 @@ func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	org, user, f := setupFactoryWithUser(t, "health-initiator")
-	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
 	former := createOrgUser(t, org.ID, "former")
 	task, err := f.CreateWorkOrder(db, "Initiating task", "", &user, []uuid.UUID{former.ID}, nil)
 	require.NoError(t, err)
@@ -281,7 +278,7 @@ func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {
 		UsageKind: UsageKindModel, CostMicros: 50, OccurredAt: now, Model: "gpt-5",
 	}).Error)
 	from, until := now.Add(-time.Hour), now.Add(time.Hour)
-	report, err := f.LoadHealth(db, from, until, false)
+	report, err := f.LoadHealth(db, from, until)
 	require.NoError(t, err)
 	require.Len(t, report.Runs, 2)
 	require.Equal(t, child.ID, report.Runs[0].ID)
@@ -290,7 +287,7 @@ func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {
 	}
 
 	require.NoError(t, former.SoftDelete(db, now, ""))
-	spend, err := f.LoadSpend(db, from, until, false)
+	spend, err := f.LoadSpend(db, from, until)
 	require.NoError(t, err)
 	index := slices.IndexFunc(spend.Tasks, func(row FactorySpendTask) bool { return row.ID == task.ID })
 	require.NotEqual(t, -1, index)
@@ -315,7 +312,7 @@ func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {
 	for _, taskID := range []string{"invalid", foreignTask.ID.String()} {
 		runContext := factoryRunContext(FactoryRunContext{FactoryID: f.ID.String(), WorkOrderID: taskID})
 		require.NoError(t, db.Model(&run).UpdateColumn("factory_context", runContext).Error)
-		report, err := f.LoadHealth(db, from, until, false)
+		report, err := f.LoadHealth(db, from, until)
 		require.NoError(t, err)
 		require.Len(t, report.Runs, 2)
 		for _, row := range report.Runs {
@@ -328,7 +325,6 @@ func TestFactoryHealthAttributesOnTaskRootEvent(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	org, user, f := setupFactoryWithUser(t, "health-on-task")
-	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
 	task, err := f.CreateWorkOrder(db, "Trigger a run", "", &user, []uuid.UUID{user}, nil)
 	require.NoError(t, err)
 	_, err = task.UpdateLabels(db, []string{"Tests"}, nil, TaskLabelActor{UserID: user})
@@ -364,7 +360,7 @@ func TestFactoryHealthAttributesOnTaskRootEvent(t *testing.T) {
 	require.NoError(t, linked.RecordRefinementRun(db, explicit))
 
 	from, until := now.Add(-time.Minute), now.Add(time.Minute)
-	report, err := f.LoadHealth(db, from, until, true)
+	report, err := f.LoadHealth(db, from, until)
 	require.NoError(t, err)
 	attributions := make(map[uuid.UUID]*uuid.UUID)
 	for _, run := range report.Runs {
@@ -437,7 +433,7 @@ func TestFactoryLoadHealthFailureReasons(t *testing.T) {
 	})] = "CI check still pending"
 	want[failedRun("limitReached", "pullRequest.activityAdded", nil)] = "Automatic fixes reached the attempt limit"
 
-	report, err := f.LoadHealth(db, now.Add(-time.Minute), now.Add(time.Minute), false)
+	report, err := f.LoadHealth(db, now.Add(-time.Minute), now.Add(time.Minute))
 	require.NoError(t, err)
 	got := make(map[uuid.UUID]string)
 	for _, run := range report.Runs {

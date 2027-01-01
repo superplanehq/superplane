@@ -11,6 +11,7 @@ import (
 )
 
 const MaxRequestBytes = 8 << 20
+const OriginalRequestIDHeader = "X-Original-Request-Id"
 
 // SDK 1.5.3 uses Connect framing for RunSSE. BidiAppend carries a hex
 // AgentClientMessage and a separate BidiRequestId. Accept only this encoding.
@@ -81,7 +82,7 @@ func (a *Append) Forward(id uuid.UUID) []byte {
 	return b
 }
 
-func ParseAppend(body []byte) (*Append, error) {
+func ParseAppend(body []byte, originalRequestID string) (*Append, error) {
 	if len(body) < 1 || body[0] != 10 {
 		return nil, errFrame
 	}
@@ -114,7 +115,7 @@ func ParseAppend(body []byte) (*Append, error) {
 		return nil, errFrame
 	}
 	if a.Sequence == 0 {
-		if a.message[0] != 10 || !a.readRun(data) {
+		if a.message[0] != 10 || !a.readRun(data, originalRequestID) {
 			return nil, errFrame
 		}
 		return a, nil
@@ -126,9 +127,9 @@ func ParseAppend(body []byte) (*Append, error) {
 	return nil, errFrame
 }
 
-// The initial message must have one requested_model and the same run_id
-// as the envelope. Exclude legacy model_details, routing and subagent overrides.
-func (a *Append) readRun(b []byte) bool {
+// Accept only the fields needed for the approved model and SDK run.
+// The SDK keeps the original run ID when it retries with a new stream ID.
+func (a *Append) readRun(b []byte, originalRequestID string) bool {
 	var seen uint64
 	for len(b) > 0 {
 		num, typ, n := protowire.ConsumeTag(b)
@@ -160,5 +161,16 @@ func (a *Append) readRun(b []byte) bool {
 			return false
 		}
 	}
-	return len(a.model) > 0 && string(a.runID) == a.ID.String()
+	if len(a.model) == 0 {
+		return false
+	}
+	runID := string(a.runID)
+	if runID == a.ID.String() {
+		return true
+	}
+	if runID != originalRequestID {
+		return false
+	}
+	original, err := uuid.Parse(runID)
+	return err == nil && original != uuid.Nil && original.String() == runID
 }

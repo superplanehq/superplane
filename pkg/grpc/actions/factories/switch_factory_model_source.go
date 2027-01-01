@@ -302,6 +302,9 @@ func rewriteCanvasAgents(
 	if err != nil {
 		return false, err
 	}
+	if rewrite.Component == models.CursorRunnerComponent && findReviewPublisher(live.Nodes) != nil {
+		return false, invalidArgument("Grok Build cannot run RoboRev. Disable the code review check on " + canvas.Name + " before switching model sources.")
+	}
 	nodes := slices.Clone(live.Nodes)
 	rewritten := make([]models.Node, 0)
 	for i := range nodes {

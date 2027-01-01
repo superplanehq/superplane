@@ -579,7 +579,7 @@ func startPublicAPI(
 	// Start the EventDistributer worker if enabled
 	if os.Getenv("START_EVENT_DISTRIBUTER") == "yes" {
 		log.Println("Starting Event Distributer Worker")
-		eventDistributer := workers.NewEventDistributer(server.WebsocketHub())
+		eventDistributer := workers.NewEventDistributer(server.WebsocketHub(), registry)
 		go eventDistributer.Start()
 	} else {
 		log.Println("Event Distributer not started (START_EVENT_DISTRIBUTER != yes)")

@@ -272,7 +272,7 @@ func TestPlanningMessageCopyIsIdempotent(t *testing.T) {
 		UserID:    &r.User,
 	}).Error)
 
-	sqlBytes, err := os.ReadFile("../../db/migrations/20261228220003_copy-planning-messages-to-task-chat.up.sql")
+	sqlBytes, err := os.ReadFile("../../db/migrations/20261231220003_copy-planning-messages-to-task-chat.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(string(sqlBytes)).Error)
 	require.NoError(t, db.Exec(string(sqlBytes)).Error)
@@ -304,7 +304,7 @@ func TestPlanningSurveyCopyKeepsTheQuestionAnswerable(t *testing.T) {
 	}}))
 	// A session ends when its run finishes. Its survey stays open.
 	require.NoError(t, db.Model(session).Update("state", models.PlanningSessionStateEnded).Error)
-	migration, err := os.ReadFile("../../db/migrations/20261228220018_copy-open-planning-surveys-to-task-chat.up.sql")
+	migration, err := os.ReadFile("../../db/migrations/20261231220018_copy-open-planning-surveys-to-task-chat.up.sql")
 	require.NoError(t, err)
 	for range 2 {
 		require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return tx.Exec(string(migration)).Error }))

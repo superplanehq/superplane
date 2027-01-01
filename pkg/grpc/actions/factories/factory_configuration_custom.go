@@ -27,8 +27,8 @@ func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canv
 	var parseErr error
 	if authored != nil && authored.FactoryID == factory.ID {
 		document, public, parseErr = automationspec.ParseStored(authored.Source)
-		if parseErr == nil && len(document.Inputs) > 0 {
-			// A generated graph cannot recover templates from bound input values.
+		if parseErr == nil && (len(document.Inputs) > 0 || hasLiteralReviewPrompt(document)) {
+			// Bound inputs and encoded review examples cannot round-trip through the graph.
 			if authored.ArtifactRevision != version.ID.String() || validateAutomationCanvasPlacement(document, placement) != nil {
 				return "", unrepresentableAutomationCanvas()
 			}
@@ -52,6 +52,15 @@ func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canv
 	}
 	// The matching revision preserves authored inheritance and comments.
 	return public, nil
+}
+
+func hasLiteralReviewPrompt(document *automationspec.Document) bool {
+	if !document.PublishReviewCheck || document.Agent == nil || !document.Agent.EnableReviewer {
+		return false
+	}
+	return slices.ContainsFunc(document.Steps, func(step automationspec.Step) bool {
+		return strings.Contains(step.Prompt, "{{")
+	})
 }
 
 func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, current *factoryConfigurationAutomationTarget, placement, source string, supplied map[string]any, resolved map[string]string) (*automationspec.Document, error) {
@@ -242,6 +251,9 @@ func checkFactoryConfigurationCustomSecrets(document *automationspec.Document, f
 func applyFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, previous *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation, source string, actor uuid.UUID) (func(), error) {
 	factory := target.factory
 	version := previous.version
+	if err := checkReviewPublisher(tx, desired.document, factory.OrganizationID, factory.ID, version); err != nil {
+		return nil, err
+	}
 	current, err := models.LockCanvasForUpdate(tx, factory.OrganizationID, previous.canvas.ID)
 	if err != nil {
 		return nil, err

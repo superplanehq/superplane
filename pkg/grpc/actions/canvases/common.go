@@ -7,10 +7,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases/changesets"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/telemetry"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -32,7 +34,7 @@ func loadLiveCanvasVersion(ctx context.Context, db *gorm.DB, canvas *models.Canv
 	return models.FindLiveCanvasVersionByCanvasInTransaction(db.WithContext(ctx), canvas)
 }
 
-func loadCanvasStatus(ctx context.Context, db *gorm.DB, canvasID uuid.UUID) (canvasStatus *pb.Canvas_Status, err error) {
+func loadCanvasStatus(ctx context.Context, db *gorm.DB, canvasID uuid.UUID, reg *registry.Registry) (canvasStatus *pb.Canvas_Status, err error) {
 	ctx, done := telemetry.Span(ctx, "canvases.load_status")
 	defer done(&err)
 
@@ -41,7 +43,7 @@ func loadCanvasStatus(ctx context.Context, db *gorm.DB, canvasID uuid.UUID) (can
 		return nil, err
 	}
 
-	executionResources, err := LoadNodeExecutionResources(db.WithContext(ctx), lastExecutions)
+	executionResources, err := LoadNodeExecutionResources(db.WithContext(ctx), lastExecutions, reg)
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +167,11 @@ func publishCanvasVersionInTransaction(
 	nextVersion *models.CanvasVersion,
 	options changesets.CanvasPublisherOptions,
 ) (changesets.CanvasPublishResult, error) {
+	for _, node := range nextVersion.Nodes {
+		if err := configuration.RejectKeepMarkers(node.ID, node.Configuration); err != nil {
+			return changesets.CanvasPublishResult{}, grpcerrors.InvalidArgument(nil, err.Error())
+		}
+	}
 	changeset, err := changesets.NewChangesetBuilder(
 		liveVersion.Nodes,
 		liveVersion.Edges,

@@ -32,6 +32,7 @@ const (
 	ScopeMergeChecksWrite   RunnerToolScope = "merge_checks:write"
 	ScopePullRequestsRead   RunnerToolScope = "pull_requests:read"
 	ScopePullRequestsWrite  RunnerToolScope = "pull_requests:write"
+	ScopeCodeReview         RunnerToolScope = "pull_requests:review"
 	ScopeReviewCandidates   RunnerToolScope = "pull_requests:review_candidates"
 	ScopeEnsureReviewers    RunnerToolScope = "pull_requests:ensure_reviewers"
 	ScopeCommentPullRequest RunnerToolScope = "pull_requests:comment"
@@ -72,6 +73,9 @@ var runnerTools = []RunnerTool{
 	{Name: "report_merge_check", Scope: ScopeMergeChecksWrite},
 	{Name: "open_pull_request", Scope: ScopePullRequestsWrite},
 	{Name: "list_pull_requests", Scope: ScopePullRequestsRead},
+	{Name: "start_review_collection", Scope: ScopeCodeReview, Flow: RunnerFlowTask},
+	{Name: "start_review_verification", Scope: ScopeCodeReview, Flow: RunnerFlowTask},
+	{Name: "get_review_status", Scope: ScopeCodeReview, Flow: RunnerFlowTask},
 	{Name: "list_pull_request_review_candidates", Scope: ScopeReviewCandidates},
 	{Name: "ensure_pull_request_reviewers", Scope: ScopeEnsureReviewers},
 	{Name: "add_pull_request_comment", Scope: ScopeCommentPullRequest},
@@ -97,7 +101,7 @@ var runnerTools = []RunnerTool{
 
 func IsGitHubPullRequestScope(scope RunnerToolScope) bool {
 	switch scope {
-	case ScopeReviewCandidates, ScopeEnsureReviewers, ScopeCommentPullRequest, ScopeClosePullRequest, ScopeMergePullRequest:
+	case ScopeCodeReview, ScopeReviewCandidates, ScopeEnsureReviewers, ScopeCommentPullRequest, ScopeClosePullRequest, ScopeMergePullRequest:
 		return true
 	default:
 		return false

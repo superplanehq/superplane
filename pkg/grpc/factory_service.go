@@ -99,6 +99,11 @@ func (s *FactoryService) ListWorkspaceModelSources(ctx context.Context, _ *pb.Li
 	return actions.ListWorkspaceModelSources(ctx, s.intakeDeps, organizationID)
 }
 
+func (s *FactoryService) ListModelSources(ctx context.Context, _ *pb.ListModelSourcesRequest) (*pb.ListModelSourcesResponse, error) {
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListModelSources(ctx, s.intakeDeps, organizationID)
+}
+
 func (s *FactoryService) CheckWorkspaceSetup(ctx context.Context, req *pb.CheckWorkspaceSetupRequest) (*pb.CheckWorkspaceSetupResponse, error) {
 	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.CheckWorkspaceSetup(ctx, database.DB(ctx), s.intakeDeps, organizationID, req.GetRepository(), req.GetRepositoryHost())

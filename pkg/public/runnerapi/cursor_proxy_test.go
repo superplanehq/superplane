@@ -69,6 +69,10 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 			if r.Header.Get("Authorization") != "Bearer "+jwt {
 				return nil, fmt.Errorf("incorrect upstream authorization")
 			}
+			body, _ := io.ReadAll(r.Body)
+			if _, err := cursor.ParseAppend(body, ""); err != nil {
+				return nil, fmt.Errorf("invalid upstream append: %w", err)
+			}
 			forwarded.Add(1)
 		default:
 			return nil, fmt.Errorf("unexpected upstream request")
@@ -81,6 +85,9 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		req := httptest.NewRequestWithContext(ctx, cursor.Method(path), api.CursorSubscriptionPath+path, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", map[string]string{cursor.Stream: "application/connect+proto", cursor.Bidi: "application/proto", cursor.Exchange: "application/json"}[path])
+		if path == cursor.Bidi {
+			req.Header.Set("X-Original-Request-Id", id.String())
+		}
 		out := httptest.NewRecorder()
 		s.Handler().ServeHTTP(out, req)
 		return out
@@ -113,8 +120,13 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	require.Equal(t, http.StatusOK, repos.Code)
 	require.Equal(t, "application/proto", repos.Header().Get("Content-Type"))
 	require.Empty(t, repos.Body.Bytes())
+	streamCtx, closeStream := context.WithCancel(t.Context())
+	defer closeStream()
 	done := make(chan struct{})
-	go func() { defer close(done); send(server, cursor.Stream, grant, cursor.StreamBody(id)) }()
+	go func() {
+		defer close(done)
+		sendWithContext(streamCtx, server, cursor.Stream, grant, cursor.StreamBody(id))
+	}()
 	var upstream uuid.UUID
 	select {
 	case upstream = <-opened:
@@ -122,7 +134,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		t.Fatal("stream did not open")
 	}
 	require.NotEqual(t, id, upstream)
-	msg := func(id uuid.UUID, model string, seq byte) []byte {
+	msg := func(streamID uuid.UUID, model string, seq byte) []byte {
 		field := func(n protowire.Number, b []byte) []byte {
 			return protowire.AppendBytes(protowire.AppendTag(nil, n, 2), b)
 		}
@@ -130,7 +142,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		if seq > 0 {
 			message = field(3, []byte{8, 1})
 		}
-		data := append(field(1, hex.AppendEncode(nil, message)), field(2, field(1, []byte(id.String())))...)
+		data := append(field(1, hex.AppendEncode(nil, message)), field(2, field(1, []byte(streamID.String())))...)
 		if seq > 0 {
 			data = append(data, 24, seq)
 		}
@@ -175,17 +187,44 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	require.Equal(t, 200, <-later)
 	require.EqualValues(t, 4, forwarded.Load())
 
+	replacement := uuid.New()
+	replacementDone := make(chan int, 1)
+	replacementInitial := make(chan int, 1)
+	go func() { replacementDone <- send(replica, cursor.Stream, grant, cursor.StreamBody(replacement)).Code }()
+	go func() { replacementInitial <- appendMessage(grant, msg(replacement, "native-model", 0)) }()
+	select {
+	case code := <-replacementDone:
+		t.Fatalf("replacement stream returned HTTP %d before the previous stream closed", code)
+	case code := <-replacementInitial:
+		t.Fatalf("replacement append returned HTTP %d before the previous stream closed", code)
+	case <-opened:
+		t.Fatal("replacement stream reached the provider before the previous stream closed")
+	case <-time.After(200 * time.Millisecond):
+	}
+	closeStream()
+	select {
+	case replacementUpstream := <-opened:
+		require.NotEqual(t, upstream, replacementUpstream)
+	case code := <-replacementDone:
+		t.Fatalf("replacement stream returned HTTP %d", code)
+	case <-time.After(4 * time.Second):
+		t.Fatal("replacement stream did not open after cleanup")
+	}
+	<-done
+	require.Equal(t, http.StatusOK, <-replacementInitial)
+	require.EqualValues(t, 5, forwarded.Load())
+
 	renewed := readCursorGrant(t, renew(replica))
 	require.True(t, renewed.ExpiresAt.After(own.ExpiresAt))
 	require.True(t, renewed.ExpiresAt.Equal(renewed.ExecutionDeadline))
 	// Hold the row across the old polling window and the original lease deadline.
 	require.NoError(t, <-holdOrder(max(4*time.Second, time.Until(own.ExpiresAt.Add(250*time.Millisecond)))))
 	select {
-	case <-done:
+	case <-replacementDone:
 		t.Fatal("work order lock interrupted the stream before its extended deadline")
 	default:
 	}
-	require.Equal(t, 401, appendMessage(grant, msg(id, "", 4)), "the original JWT must still expire for new requests")
+	require.Equal(t, 401, appendMessage(grant, msg(replacement, "", 1)), "the original JWT must still expire for new requests")
 	t.Run("concurrent readers allow exactly one copy of the next append", func(t *testing.T) {
 		token := renewed.CursorSubscriptionToken
 		scope, err := server.cursorGrant(token)
@@ -206,18 +245,18 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		defer cancel()
 		status := make(chan int, 2)
 		for _, apiServer := range []*Server{server, replica} {
-			go func() { status <- sendWithContext(ctx, apiServer, cursor.Bidi, token, msg(id, "", 4)).Code }()
+			go func() { status <- sendWithContext(ctx, apiServer, cursor.Bidi, token, msg(replacement, "", 1)).Code }()
 		}
 		require.ElementsMatch(t, []int{200, 403}, []int{<-status, <-status})
-		require.EqualValues(t, 5, forwarded.Load())
-		require.ErrorIs(t, lease.AppendStream(tx, id, 4), models.ErrCursorRunIneligible, "a stale lease cannot claim the same sequence again")
+		require.EqualValues(t, 6, forwarded.Load())
+		require.ErrorIs(t, lease.AppendStream(tx, replacement, 1), models.ErrCursorRunIneligible, "a stale lease cannot claim the same sequence again")
 	})
 	revoke()
 	grant = renewed.CursorSubscriptionToken
-	require.Equal(t, 403, appendMessage(grant, msg(id, "", 5)))
+	require.Equal(t, 403, appendMessage(grant, msg(replacement, "", 2)))
 	require.Equal(t, 403, renew(replica).Code)
 	select {
-	case <-done:
+	case <-replacementDone:
 		require.False(t, time.Now().Before(renewed.ExpiresAt), "the idle stream closed before its extended deadline")
 	case <-time.After(time.Until(renewed.ExpiresAt.Add(2 * time.Second))):
 		t.Fatal("idle stream remained active after the lease expired")

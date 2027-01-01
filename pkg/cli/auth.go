@@ -79,46 +79,78 @@ func init() {
 
 	auth := &cobra.Command{Use: "auth", Short: "Manage CLI authentication"}
 	var baseURL string
-	var noBrowser, withToken bool
+	var withToken bool
 	login := &cobra.Command{
 		Use:   "login",
 		Short: "Sign in to SuperPlane",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, err := newCLIAuthClient(baseURL)
+			host := flagTarget(core.CommandContext{Cmd: cmd}, "hostname")
+			installation := baseURL
+			if !cmd.Flags().Changed("url") {
+				host = firstTarget(host, strings.TrimSpace(os.Getenv(envHost)))
+				if host != "" {
+					parsed, err := hostSelector(host)
+					if err != nil {
+						return err
+					}
+					if parsed.Scheme == "" {
+						if err := validateUnambiguousInstallation(host, GetContexts()); err != nil {
+							return err
+						}
+						parsed.Scheme = "https"
+					}
+					if saved, ok := savedAccountForHost(host); ok {
+						installation = saved.URL
+					} else {
+						installation = parsed.String()
+					}
+				}
+			}
+			client, err := newCLIAuthClient(installation)
 			if err != nil {
 				return err
 			}
 			if withToken {
 				return importAPIToken(cmd, client)
 			}
-			return loginWithBrowser(cmd, client, noBrowser)
+			return loginWithBrowser(cmd, client)
 		},
 	}
 	login.Flags().StringVar(&baseURL, "url", hostedAuthURL, "SuperPlane installation URL")
-	login.Flags().BoolVar(&noBrowser, "no-browser", false, "Print the sign-in link without opening a browser")
 	login.Flags().BoolVar(&withToken, "with-token", false, "Read an existing API token from standard input")
 	logout := &cobra.Command{
 		Use:   "logout",
-		Short: "Sign out of the current CLI context",
+		Short: "Sign out of the active account on a host",
 		Args:  cobra.NoArgs,
 		RunE:  logoutCLI,
 	}
 	logout.Flags().Bool("local", false, "Remove the local credential without revoking the session")
-	auth.AddCommand(login, logout)
+	status := &cobra.Command{Use: "status", Short: "List saved sign-ins by hostname", Args: cobra.NoArgs}
+	core.Bind(status, authStatusCommand{}, localBindOptions())
+	switchCmd := &cobra.Command{Use: "switch", Short: "Select the active account on a host", Args: cobra.NoArgs, RunE: switchAccount}
+	switchCmd.Flags().String("user", "", "account email, username, credential ID, or inline API key organization ID")
+	auth.AddCommand(login, logout, status, switchCmd)
 	RootCmd.AddCommand(auth)
 }
 
-func newCLIAuthClient(rawURL string) (*cliAuthClient, error) {
+func cliAuthInstallationURL(rawURL string) (string, error) {
 	baseURL := normalizeBaseURL(rawURL)
 	parsed, err := url.Parse(baseURL)
 	if err != nil || parsed.Hostname() == "" || parsed.User != nil ||
 		parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, fmt.Errorf("enter a valid SuperPlane installation URL")
+		return "", fmt.Errorf("enter a valid SuperPlane installation URL")
 	}
-	hostname := parsed.Hostname()
-	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && (hostname == "localhost" || net.ParseIP(hostname).IsLoopback())) {
-		return nil, fmt.Errorf("use an HTTPS URL for the SuperPlane installation")
+	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLoopbackHost(parsed.Hostname())) {
+		return "", fmt.Errorf("use an HTTPS URL for the SuperPlane installation")
+	}
+	return baseURL, nil
+}
+
+func newCLIAuthClient(rawURL string) (*cliAuthClient, error) {
+	baseURL, err := cliAuthInstallationURL(rawURL)
+	if err != nil {
+		return nil, err
 	}
 	return &cliAuthClient{
 		baseURL: baseURL,
@@ -225,9 +257,9 @@ func (p *loginPrompt) View() tea.View {
 	}
 }
 
-func (p *loginPrompt) run(cmd *cobra.Command, noBrowser bool) (cliauth.TokenGrant, error) {
+func (p *loginPrompt) run(cmd *cobra.Command) (cliauth.TokenGrant, error) {
 	command := core.CommandContext{Cmd: cmd}
-	if noBrowser || !command.IsInteractive() {
+	if !command.IsInteractive() {
 		fmt.Fprintln(cmd.OutOrStdout(), "Open the link above to approve sign-in.")
 		return p.wait()
 	}
@@ -249,7 +281,7 @@ func (client *cliAuthClient) cancelRequest(ctx context.Context, method, path, to
 	_ = client.request(cancelContext, method, path, token, body, nil)
 }
 
-func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool) error {
+func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
 
@@ -278,7 +310,7 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	prompt := loginPrompt{ctx: wait, link: link, code: device.UserCode, wait: func() (cliauth.TokenGrant, error) {
 		return client.waitForApproval(wait, proof, time.Duration(device.Interval)*time.Second)
 	}}
-	grant, err := prompt.run(cmd, noBrowser)
+	grant, err := prompt.run(cmd)
 	if err != nil {
 		return err
 	}
@@ -310,8 +342,12 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	}
 	saved = true
 	printSignedIn(out, grant.Email, "")
-	fmt.Fprintln(out, "  Run superplane workspace init to set up a workspace.")
-	fmt.Fprintln(out, "  "+core.OrganizationSelectionHint)
+	if environment, ok := GetEnvironmentContext(); ok && compatibleHosts(client.baseURL, environment.URL) {
+		fmt.Fprintf(out, "  Unset %s and %s to use this sign-in for the commands below.\n", EnvURL, EnvToken)
+	}
+	args := " --hostname " + core.QuoteShellArgument(client.baseURL) + core.ConfigFlagArgs(cmd)
+	fmt.Fprintf(out, "  Run superplane workspace list%s to see your workspaces.\n", args)
+	fmt.Fprintf(out, "  Run superplane workspace init%s to set up a workspace.\n", args)
 	return nil
 }
 
@@ -399,14 +435,11 @@ func importAPIToken(cmd *cobra.Command, client *cliAuthClient) error {
 }
 
 func logoutCLI(cmd *cobra.Command, _ []string) error {
-	if _, ok := GetEnvironmentContext(); ok {
-		return fmt.Errorf("unset SUPERPLANE_URL and SUPERPLANE_TOKEN to sign out of a saved context")
-	}
-	selected, ok := GetCurrentContext()
-	if !ok {
-		return fmt.Errorf("there is no active CLI context")
-	}
 	localOnly, err := cmd.Flags().GetBool("local")
+	if err != nil {
+		return err
+	}
+	selected, err := logoutAccount(core.CommandContext{Cmd: cmd})
 	if err != nil {
 		return err
 	}
@@ -420,7 +453,12 @@ func logoutCLI(cmd *cobra.Command, _ []string) error {
 	}
 	if deviceSession && !localOnly {
 		if err := revokeCLISession(cmd.Context(), selected); err != nil {
-			return fmt.Errorf("%w. Use superplane auth logout --local to remove only the local credential", err)
+			if selected.CredentialID == "" {
+				return fmt.Errorf("%w. This sign-in has no saved credential ID for a targeted local retry", err)
+			}
+			args := " --hostname " + core.QuoteShellArgument(selected.URL) +
+				" --credential-id " + core.QuoteShellArgument(selected.CredentialID) + core.ConfigFlagArgs(cmd)
+			return fmt.Errorf("%w. Use superplane auth logout --local%s to remove only the local credential", err, args)
 		}
 	}
 	if err := removeCredentialContext(cmd.Context(), selected); err != nil {
@@ -433,6 +471,27 @@ func logoutCLI(cmd *cobra.Command, _ []string) error {
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "Signed out of SuperPlane.")
 	return nil
+}
+
+func logoutAccount(ctx core.CommandContext) (ConfigContext, error) {
+	host, credentialID := commandHost(ctx), flagTarget(ctx, "credential-id")
+	if credentialID != "" {
+		selected, _, err := credentialForTarget(host, credentialID)
+		return selected, err
+	}
+	if host != "" {
+		if err := validateUnambiguousInstallation(host, GetContexts()); err != nil {
+			return ConfigContext{}, err
+		}
+	}
+	if environment, ok := GetEnvironmentContext(); ok && (host == "" || compatibleHosts(host, environment.URL)) {
+		return ConfigContext{}, fmt.Errorf("unset SUPERPLANE_URL and SUPERPLANE_TOKEN to sign out of a saved context")
+	}
+	selected, ok := savedAccountForHost(host)
+	if !ok {
+		return ConfigContext{}, fmt.Errorf("there is no active CLI context")
+	}
+	return selected, nil
 }
 
 func revokeCLISession(ctx context.Context, selected ConfigContext) error {
@@ -488,6 +547,7 @@ func (client *cliAuthClient) requestWithHeaders(ctx context.Context, method, pat
 		}
 		body = bytes.NewReader(request)
 	}
+	// #nosec G704 -- The CLI uses the selected, validated installation URL and internal endpoint paths.
 	req, err := http.NewRequestWithContext(ctx, method, client.baseURL+path, body)
 	if err != nil {
 		return err
@@ -502,6 +562,7 @@ func (client *cliAuthClient) requestWithHeaders(ctx context.Context, method, pat
 		req.Header.Set(name, value)
 	}
 
+	// #nosec G704 -- The CLI sends credentials to the selected installation and disables redirects.
 	response, err := client.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("could not reach the SuperPlane installation: %w", err)

@@ -8,8 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
-	"github.com/superplanehq/superplane/pkg/features"
-	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/actions"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/metadata"
@@ -71,8 +69,6 @@ func TestActionCatalogTaskLabels(t *testing.T) {
 		return false
 	}
 	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("x-organization-id", r.Organization.ID.String()))
-	assert.False(t, hasLabels(ctx))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
 	assert.True(t, hasLabels(ctx))
 	assert.False(t, hasLabels(t.Context()))
 }

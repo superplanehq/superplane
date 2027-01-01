@@ -55,6 +55,22 @@ export function submitGitHubEnterpriseOwnerAction(args: {
     });
 }
 
+export function restartGitHubEnterpriseAction(args: {
+  blocking: FirstRunBlocking;
+  setGitHubEnterpriseError: (message: string | undefined) => void;
+  restartGitHubEnterpriseApp: () => Promise<void>;
+}) {
+  return () =>
+    args.blocking.run("opening-github", async () => {
+      args.setGitHubEnterpriseError(undefined);
+      try {
+        await args.restartGitHubEnterpriseApp();
+      } catch (error) {
+        args.setGitHubEnterpriseError(githubOnboardingMessage(error, "SuperPlane could not restart GitHub App setup."));
+      }
+    });
+}
+
 export function useGitHubEnterpriseChoice(factoryId: string, githubIntegrationId: string, githubHost?: string) {
   const remembered = resolvedOnboardingGithubEnterprise({
     factoryId,
