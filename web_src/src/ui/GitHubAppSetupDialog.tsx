@@ -11,7 +11,7 @@ import { getApiErrorMessage } from "@/lib/errors";
 import { GitHubAppSetupPageDialog } from "@/ui/GitHubAppSetupPageLink";
 import { IntegrationInstructions } from "@/ui/IntegrationInstructions";
 
-type CanvasGitHubAppSetupDialogProps = {
+type GitHubAppSetupDialogProps = {
   organizationId: string;
   integrationId: string;
   browserAction?: OrganizationsBrowserAction;
@@ -21,14 +21,14 @@ type CanvasGitHubAppSetupDialogProps = {
   onCreated?: (integrationId: string, instanceName: string) => void;
 };
 
-export function GitHubAppSetupDialog({
+export function GitHubAppSetupDialogOrFallback({
   open,
   integrationId,
   canRestart,
   settingsHref,
   children,
   ...props
-}: Omit<CanvasGitHubAppSetupDialogProps, "integrationId" | "canRestart"> & {
+}: Omit<GitHubAppSetupDialogProps, "integrationId" | "canRestart"> & {
   open: boolean;
   integrationId?: string;
   canRestart?: boolean;
@@ -37,12 +37,7 @@ export function GitHubAppSetupDialog({
 }) {
   if (open && integrationId && canRestart !== undefined && (props.needsRestart || props.browserAction?.url)) {
     return (
-      <CanvasGitHubAppSetupDialog
-        key={integrationId}
-        {...props}
-        integrationId={integrationId}
-        canRestart={canRestart}
-      />
+      <GitHubAppSetupDialog key={integrationId} {...props} integrationId={integrationId} canRestart={canRestart} />
     );
   }
   if (props.needsRestart && settingsHref) {
@@ -51,7 +46,12 @@ export function GitHubAppSetupDialog({
   return children;
 }
 
-function CanvasGitHubAppSetupDialog({
+function needsNewGitHubAppForm(status: OrganizationsIntegration["status"]) {
+  const expiresAt = status?.browserAction?.expiresAt;
+  return status?.githubAppSetupRestartNeeded || (expiresAt && Date.parse(expiresAt) <= Date.now());
+}
+
+export function GitHubAppSetupDialog({
   organizationId,
   integrationId,
   browserAction,
@@ -59,7 +59,7 @@ function CanvasGitHubAppSetupDialog({
   canRestart,
   onOpenChange,
   onCreated,
-}: CanvasGitHubAppSetupDialogProps) {
+}: GitHubAppSetupDialogProps) {
   const queryClient = useQueryClient();
   const restart = useUpdateIntegration(organizationId, integrationId);
   const [status, setStatus] = useState<OrganizationsIntegration["status"]>({
@@ -71,10 +71,12 @@ function CanvasGitHubAppSetupDialog({
   const refreshIntegration = async () => {
     const integration = await describeIntegration(organizationId, integrationId);
     setStatus(integration?.status);
+    if (!integration) setError("Integration not found");
     return integration;
   };
   const { checkForm, checkingForm } = useGitHubAppFormCheck(refreshIntegration);
-  const { browserAction: action, githubAppSetupRestartNeeded, stateDescription } = status ?? {};
+  const { browserAction: action, stateDescription } = status ?? {};
+  const showRestart = needsNewGitHubAppForm(status);
   const busy = checkingConnection || checkingForm || restart.isPending;
 
   const restartSetup = async () => {
@@ -105,7 +107,7 @@ function CanvasGitHubAppSetupDialog({
         onCreated?.(integrationId, integration.metadata?.name ?? "GitHub");
         return;
       }
-      setError(integration ? "GitHub App setup is not complete." : "Integration not found");
+      if (integration) setError("GitHub App setup is not complete.");
     } catch (error) {
       setError(getApiErrorMessage(error, "SuperPlane could not check GitHub App setup. Try again."));
     } finally {
@@ -119,7 +121,7 @@ function CanvasGitHubAppSetupDialog({
         <DialogHeader>
           <DialogTitle>GitHub App setup</DialogTitle>
         </DialogHeader>
-        {githubAppSetupRestartNeeded ? (
+        {showRestart ? (
           <p className="text-sm">
             {canRestart
               ? "Restart setup to get a new GitHub App form."
@@ -144,7 +146,7 @@ function CanvasGitHubAppSetupDialog({
           </p>
         )}
         <DialogFooter>
-          {githubAppSetupRestartNeeded && canRestart ? (
+          {showRestart && canRestart ? (
             <LoadingButton
               onClick={restartSetup}
               loading={restart.isPending}
@@ -153,7 +155,7 @@ function CanvasGitHubAppSetupDialog({
             >
               Restart GitHub App setup
             </LoadingButton>
-          ) : !githubAppSetupRestartNeeded ? (
+          ) : !showRestart ? (
             <LoadingButton
               onClick={checkConnection}
               loading={checkingConnection}

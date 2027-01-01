@@ -104,4 +104,56 @@ describe("FreshOrgLanding", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(panel).toBeInTheDocument();
   });
+
+  it("restarts legacy GitHub App setup in the new app dialog without Factories", async () => {
+    const config = client.getConfig();
+    const integrationsPath = `/api/v1/organizations/${emptyHomePageFixture.organizationId}/integrations`;
+    const integration = {
+      metadata: { id: "pending-github", name: "GitHub", integrationName: "github" },
+      status: { legacySetup: true, state: "pending", githubAppSetupRestartNeeded: true },
+    };
+    client.setConfig({
+      fetch: async (input, init) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const { pathname } = new URL(request.url);
+        if (pathname === "/api/v1/integrations") {
+          return Response.json({ integrations: [{ name: "github", label: "GitHub", legacySetupOnly: true }] });
+        }
+        if (pathname === integrationsPath && request.method === "POST") {
+          return Response.json({ integration });
+        }
+        if (pathname === `${integrationsPath}/pending-github` && request.method === "PATCH") {
+          expect(await request.json()).toEqual({ restartGithubAppSetup: true });
+          return Response.json({
+            integration: {
+              ...integration,
+              status: {
+                legacySetup: true,
+                state: "pending",
+                browserAction: {
+                  url: "https://github.com/settings/apps/new",
+                  expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                },
+              },
+            },
+          });
+        }
+        return window.fetch(request);
+      },
+    });
+    try {
+      const { user, panel } = await openFactorySetup();
+      const githubRow = within(panel).getByText("GitHub").closest("div")!;
+      await user.click(within(githubRow).getByRole("button", { name: "Connect" }));
+      const dialog = within(await screen.findByRole("dialog"));
+      await user.click(dialog.getByRole("button", { name: "Connect" }));
+
+      const restart = await screen.findByRole("button", { name: "Restart GitHub App setup" });
+      expect(screen.queryByRole("link", { name: "Open integration page" })).not.toBeInTheDocument();
+      await user.click(restart);
+      expect(await screen.findByRole("button", { name: "Open GitHub" })).toBeVisible();
+    } finally {
+      client.setConfig({ ...config, fetch: config.fetch });
+    }
+  });
 });

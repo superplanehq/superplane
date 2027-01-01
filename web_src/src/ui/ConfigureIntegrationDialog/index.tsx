@@ -5,15 +5,14 @@ import { LoadingButton } from "@/components/ui/loading-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { usePermissions } from "@/contexts/usePermissions";
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { getIntegrationTypeDisplayName } from "@/lib/integrationDisplayName";
 import { ConfigurationFieldRenderer } from "@/ui/configurationFieldRenderer";
 import { getApiErrorMessage } from "@/lib/errors";
 import { IntegrationInstructions } from "@/ui/IntegrationInstructions";
-import { GitHubAppSetupPageLink } from "@/ui/GitHubAppSetupPageLink";
-import { useGitHubAppFormCheck } from "@/hooks/useGitHubAppFormCheck";
+import { GitHubAppSetupDialog } from "@/ui/GitHubAppSetupDialog";
 import { useIntegration, useUpdateIntegration, useAvailableIntegrations } from "@/hooks/useIntegrations";
-import { followBrowserAction } from "@/lib/browserAction";
 import { integrationDetailPath, useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 import { showErrorToast } from "@/lib/toast";
 import type { ConfigurationField, OrganizationsIntegration } from "@/api-client";
@@ -33,7 +32,60 @@ export function ConfigureIntegrationDialog({
   organizationId,
   onClose,
 }: ConfigureIntegrationDialogProps) {
-  const { data: integration, isLoading, refetch } = useIntegration(organizationId, integrationId ?? "");
+  const { data: integration, isLoading } = useIntegration(organizationId, integrationId ?? "");
+  const status = integration?.status;
+  if (integrationId && (status?.githubAppSetupRestartNeeded || status?.browserAction?.expiresAt)) {
+    return (
+      <ConfigureGitHubAppSetup
+        key={integrationId}
+        organizationId={organizationId}
+        integrationId={integrationId}
+        status={status}
+        onClose={onClose}
+      />
+    );
+  }
+
+  return (
+    <IntegrationConfigurationForm
+      organizationId={organizationId}
+      integrationId={integrationId}
+      integration={integration}
+      isLoading={isLoading}
+      onClose={onClose}
+    />
+  );
+}
+
+function ConfigureGitHubAppSetup({
+  organizationId,
+  integrationId,
+  status,
+  onClose,
+}: ConfigureIntegrationDialogProps & {
+  integrationId: string;
+  status: NonNullable<OrganizationsIntegration["status"]>;
+}) {
+  const { canAct } = usePermissions();
+  return (
+    <GitHubAppSetupDialog
+      organizationId={organizationId}
+      integrationId={integrationId}
+      browserAction={status.browserAction}
+      needsRestart={status.githubAppSetupRestartNeeded === true}
+      canRestart={canAct("integrations", "update")}
+      onOpenChange={(open) => !open && onClose()}
+    />
+  );
+}
+
+function IntegrationConfigurationForm({
+  organizationId,
+  integrationId,
+  integration,
+  isLoading,
+  onClose,
+}: ConfigureIntegrationDialogProps & { integration?: OrganizationsIntegration | null; isLoading: boolean }) {
   const integrationsBasePath = useIntegrationsBasePath(organizationId);
   const updateMutation = useUpdateIntegration(organizationId, integrationId ?? "");
   const { data: availableIntegrations } = useAvailableIntegrations({
@@ -90,7 +142,6 @@ export function ConfigureIntegrationDialog({
               integration={integration}
               href={integrationDetailPath(integrationsBasePath, integrationId)}
               iconSlug={definition?.icon}
-              refreshIntegration={async () => (await refetch({ throwOnError: true })).data}
             />
 
             <form
@@ -171,12 +222,10 @@ function IntegrationHeader({
   integration,
   href,
   iconSlug,
-  refreshIntegration,
 }: {
   integration: OrganizationsIntegration;
   href: string;
   iconSlug?: string;
-  refreshIntegration: () => Promise<OrganizationsIntegration | null | undefined>;
 }) {
   return (
     <>
@@ -213,38 +262,11 @@ function IntegrationHeader({
         </div>
       )}
 
-      <ConfigurationInstructions integration={integration} href={href} refreshIntegration={refreshIntegration} />
+      <IntegrationInstructions
+        browserAction={integration.status?.browserAction}
+        providerName={integration.metadata?.integrationName}
+        className="mb-6"
+      />
     </>
-  );
-}
-
-function ConfigurationInstructions({
-  integration,
-  href,
-  refreshIntegration,
-}: {
-  integration: OrganizationsIntegration;
-  href: string;
-  refreshIntegration: () => Promise<OrganizationsIntegration | null | undefined>;
-}) {
-  const { checkForm, checkingForm } = useGitHubAppFormCheck(refreshIntegration);
-  const status = integration.status;
-  const expiresAt = status?.browserAction?.expiresAt;
-  if (status?.githubAppSetupRestartNeeded || (expiresAt && Date.parse(expiresAt) <= Date.now())) {
-    return <GitHubAppSetupPageLink href={href} />;
-  }
-
-  const openGitHub = async () => {
-    const action = await checkForm();
-    if (action) followBrowserAction(action, "github");
-  };
-  return (
-    <IntegrationInstructions
-      browserAction={status?.browserAction}
-      providerName={integration.metadata?.integrationName}
-      className="mb-6"
-      onFollowAction={expiresAt ? openGitHub : undefined}
-      actionDisabled={checkingForm}
-    />
   );
 }

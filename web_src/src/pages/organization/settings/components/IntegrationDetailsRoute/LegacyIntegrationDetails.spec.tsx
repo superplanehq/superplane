@@ -143,27 +143,39 @@ describe("Legacy private GitHub App setup", () => {
     expect(screen.queryByRole("button", { name: "Open GitHub" })).not.toBeInTheDocument();
   });
 
-  it("does not submit an invalidated form from the configuration dialog", async () => {
-    integration = withForm("old-form");
-    const submitted = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter>
-          <ConfigureIntegrationDialog organizationId="org-1" integrationId="integration-1" onClose={() => {}} />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+  it.each([true, false])(
+    "recovers from an invalidated form in the configuration dialog (can update: %s)",
+    async (allowed) => {
+      integration = withForm("old-form");
+      canUpdate = allowed;
+      const submitted = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+      restart = async (request) => {
+        expect(await request.json()).toEqual({ restartGithubAppSetup: true });
+        return Response.json({ integration: withForm("new-form") });
+      };
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <ConfigureIntegrationDialog organizationId="org-1" integrationId="integration-1" onClose={() => {}} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
 
-    const open = await screen.findByRole("button", { name: "Open GitHub" });
-    integration = unavailable;
-    fireEvent.click(open);
+      const open = await screen.findByRole("button", { name: "Open GitHub" });
+      integration = unavailable;
+      fireEvent.click(open);
 
-    expect(await screen.findByRole("link", { name: "Open integration page" })).toHaveAttribute(
-      "href",
-      "/org-1/settings/integrations/integration-1",
-    );
-    expect(submitted).not.toHaveBeenCalled();
-  });
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Open GitHub" })).not.toBeInTheDocument());
+      expect(submitted).not.toHaveBeenCalled();
+      expect(screen.queryByRole("link", { name: "Open integration page" })).not.toBeInTheDocument();
+      if (allowed) {
+        fireEvent.click(screen.getByRole("button", { name: "Restart GitHub App setup" }));
+        expect(await screen.findByRole("button", { name: "Open GitHub" })).toBeVisible();
+      } else {
+        expect(screen.queryByRole("button", { name: "Restart GitHub App setup" })).not.toBeInTheDocument();
+      }
+    },
+  );
 
   it("does not submit a cached form after another session restarts setup", async () => {
     integration = withForm("old-form");

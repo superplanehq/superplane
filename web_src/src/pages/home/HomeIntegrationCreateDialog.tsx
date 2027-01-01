@@ -1,4 +1,5 @@
 import type { OrganizationsCreateIntegrationResponse, OrganizationsIntegration } from "@/api-client";
+import { usePermissions } from "@/contexts/usePermissions";
 import { IntegrationCreateDialog, type IntegrationCreatePayload } from "@/ui/IntegrationCreateDialog";
 import type { MutableRefObject } from "react";
 
@@ -54,6 +55,7 @@ export function HomeIntegrationCreateDialog({
   onCapabilitySetup: (integrationName: string, integrationId?: string) => void;
   onRefetch: () => void;
 }) {
+  const { canAct } = usePermissions();
   return (
     <IntegrationCreateDialog
       open={open}
@@ -66,6 +68,7 @@ export function HomeIntegrationCreateDialog({
       integrationDefinition={(dialogDefinition as never) ?? null}
       organizationId={organizationId}
       integrationHomeHref={integrationHomeHref}
+      canRestartGitHubAppSetup={canAct("integrations", "update")}
       onCreateIntegration={async (payload) => {
         const res = await createIntegrationMutation.mutateAsync(payload);
         return res.data;

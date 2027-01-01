@@ -27,7 +27,7 @@ import {
 import { createWithGeneratedName, useGeneratedIntegrationName } from "./generatedName";
 import { IntegrationCreateDialogFooter } from "./IntegrationCreateDialogFooter";
 import { IntegrationNameField } from "./IntegrationNameField";
-import { GitHubAppSetupDialog } from "./CanvasGitHubAppSetupDialog";
+import { GitHubAppSetupDialogOrFallback } from "@/ui/GitHubAppSetupDialog";
 import { navigateSetupTab, openSetupTab, useBrowserActionSetup } from "./useBrowserActionSetup";
 import type {
   ConfigurationField,
@@ -523,7 +523,7 @@ export function IntegrationCreateDialog({
     </Dialog>
   );
   return (
-    <GitHubAppSetupDialog
+    <GitHubAppSetupDialogOrFallback
       open={open}
       organizationId={organizationId}
       integrationId={resolvedIntegrationId}
@@ -535,6 +535,6 @@ export function IntegrationCreateDialog({
       onCreated={onCreated}
     >
       {createDialog}
-    </GitHubAppSetupDialog>
+    </GitHubAppSetupDialogOrFallback>
   );
 }
