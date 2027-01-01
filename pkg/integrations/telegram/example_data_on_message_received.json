@@ -1,0 +1,15 @@
+{
+  "data": {
+    "messageId": 42,
+    "chatId": 555000111,
+    "chatType": "private",
+    "chatTitle": "",
+    "senderId": 555000111,
+    "senderFirstName": "Iago",
+    "senderUsername": "iago",
+    "text": "/task deploy the staging environment",
+    "timestamp": 1767243600
+  },
+  "timestamp": "2027-01-01T13:00:00Z",
+  "type": "telegram.message.received"
+}
