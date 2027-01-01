@@ -2,8 +2,11 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/blob"
@@ -11,6 +14,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/storedfiles"
+	"gorm.io/gorm"
 )
 
 // DispatchFileRewriter mints reachable GET URLs for sp-file refs at runner
@@ -192,8 +196,71 @@ func MintDispatchForRun(exec core.ExecutionContext, timeoutSeconds int, steps []
 	if err != nil {
 		return MintedAgentDispatch{}, err
 	}
+	attachments := rewriter.Attachments()
+	if exec.RunID != uuid.Nil && exec.NodeID == "assistant" {
+		ctx := context.Background()
+		db := database.DB(ctx)
+		chat, err := models.FindTaskChatByRun(db, exec.RunID)
+		if err != nil && !errors.Is(err, models.ErrTaskChatNotFound) {
+			return MintedAgentDispatch{}, err
+		}
+		if chat != nil && chat.WaitMessageID != nil {
+			files, err := TaskChatTurnAttachments(ctx, db, chat, *chat.WaitMessageID, true, blob.DispatchDownloadTTL(timeoutSeconds))
+			if err != nil {
+				return MintedAgentDispatch{}, err
+			}
+			attachments = uniqueTaskAttachments(append(attachments, files...))
+		}
+	}
+	files, err := planningMessageAttachments(exec.RunID, timeoutSeconds)
+	if err != nil {
+		return MintedAgentDispatch{}, err
+	}
+	attachments = uniqueTaskAttachments(append(attachments, files...))
 	return MintedAgentDispatch{
 		Steps:       minted,
-		Attachments: rewriter.Attachments(),
+		Attachments: attachments,
 	}, nil
+}
+
+// planningMessageAttachments returns the chat files for a Planning run that
+// reads user messages.
+func planningMessageAttachments(runID uuid.UUID, timeoutSeconds int) ([]TaskAttachment, error) {
+	if runID == uuid.Nil {
+		return nil, nil
+	}
+	ctx := context.Background()
+	db := database.DB(ctx)
+	request, err := models.FindTaskChatRunRequestByRun(db, runID)
+	if errors.Is(err, models.ErrTaskChatNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if request == nil || request.OriginMessageID == nil || !strings.HasPrefix(request.RequestID, models.PlanningMessageRequestPrefix) {
+		return nil, nil
+	}
+	chat, err := models.FindTaskChat(db, request.ChatID)
+	if err != nil {
+		return nil, err
+	}
+	return TaskChatTurnAttachments(ctx, db, chat, *request.OriginMessageID, true, blob.DispatchDownloadTTL(timeoutSeconds))
+}
+
+func TaskChatTurnAttachments(ctx context.Context, db *gorm.DB, chat *models.TaskChat, originID uuid.UUID, opening bool, ttl time.Duration) ([]TaskAttachment, error) {
+	ids, err := chat.TurnAttachmentIDs(db, originID, opening)
+	if err != nil {
+		return nil, err
+	}
+	var refs strings.Builder
+	for _, id := range ids {
+		fmt.Fprintf(&refs, "[Attachment](%s)\n", blob.FileRef(id))
+	}
+	markdown, files, err := storedfiles.DescriptionForDispatch(ctx, db, blob.Current(), chat.OrganizationID, chat.FactoryID, chat.WorkOrderID, refs.String(), ttl)
+	if err != nil {
+		return nil, err
+	}
+	_, files = RewriteLoopbackTaskFileURLs(markdown, files)
+	return TaskAttachmentsFromDispatch(files), nil
 }

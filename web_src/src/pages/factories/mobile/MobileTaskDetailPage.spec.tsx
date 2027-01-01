@@ -17,6 +17,7 @@ import {
   RUNNING_WORK_ORDER,
   factoryWithPlanning,
 } from "../__fixtures__/factoryPageResponses";
+import { taskPageFetch } from "./mobileTaskPageFetch";
 import { MobileTaskTestHarness } from "../__fixtures__/MobileTaskTestHarness";
 
 const useWorkOrder = vi.fn((): { data: FactoriesWorkOrder | undefined; isLoading: boolean; isError: boolean } => ({
@@ -43,12 +44,6 @@ const {
   sendPlanningMessage: vi.fn(),
   answerPlanningSurvey: vi.fn(),
   liveCanvas: { current: undefined as unknown },
-}));
-
-vi.mock("../pages/planningSessionClient", () => ({
-  findPlanningSessionByWorkOrder: (...args: unknown[]) => findPlanningSession(...args),
-  sendPlanningSessionMessage: (...args: unknown[]) => sendPlanningMessage(...args),
-  answerPlanningSessionSurvey: (...args: unknown[]) => answerPlanningSurvey(...args),
 }));
 
 vi.mock("../pages/usePlanningSessionLiveRun", () => ({
@@ -123,14 +118,8 @@ let cursorAccess: boolean;
 let invalidCursorDefault: boolean;
 
 function mockLineCatalog(catalog: object | ((url: URL) => object)) {
-  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-    if (url.pathname.endsWith("/line-runner-models")) {
-      return Response.json(typeof catalog === "function" ? catalog(url) : catalog);
-    }
-    return originalFetch(input, init);
-  });
+  const lineModels = typeof catalog === "function" ? (catalog as (url: URL) => object) : () => catalog;
+  vi.stubGlobal("fetch", taskPageFetch(originalFetch, lineModels));
 }
 
 beforeEach(() => {

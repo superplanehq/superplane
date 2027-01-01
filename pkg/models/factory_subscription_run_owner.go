@@ -215,6 +215,8 @@ WHERE c.organization_id = ? AND l.factory_id = ?
 
 // Execution links authorize subscriptions. A creator link only records where a
 // task came from and can name tasks owned by several different members.
+// The task chat binding links an assistant run to its task. A chat on a task
+// without an owner keeps the taskless owner.
 func subscriptionExecutionWorkOrdersForRun(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) ([]FactoryWorkOrder, error) {
 	var orders []FactoryWorkOrder
 	err := tx.Raw(`
@@ -232,6 +234,9 @@ WITH RECURSIVE ancestors AS (
  UNION
  SELECT p.work_order_id FROM factory_pull_request_runs r JOIN ancestors a ON a.id = r.run_id
  JOIN factory_pull_requests p ON p.id = r.pull_request_id
+ UNION
+ SELECT c.work_order_id FROM task_chats c JOIN ancestors a ON a.id = c.canvas_run_id
+ WHERE EXISTS (SELECT 1 FROM factory_work_order_assignees w WHERE w.work_order_id = c.work_order_id)
 )
 SELECT DISTINCT o.* FROM factory_work_orders o WHERE o.id IN (SELECT work_order_id FROM execution_tasks)
  OR (o.source_run_id IN (SELECT id FROM ancestors) AND (o.organization_id <> ? OR o.factory_id <> ?))`, runID, orgID, factoryID).

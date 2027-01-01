@@ -65,6 +65,8 @@ type ExecutionContext struct {
 	RunnerEnvironmentRemove []string
 	// RunnerPlanningReadOnly marks a planning run without its own session token.
 	RunnerPlanningReadOnly bool
+	// RunnerFinitePlanning permits scoped task tools on a read-only Planning run.
+	RunnerFinitePlanning bool
 }
 
 // CodexSubscriptionLease is one run using a factory ChatGPT connection.

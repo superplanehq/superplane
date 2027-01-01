@@ -170,6 +170,28 @@ describe("Confidence score on a backlog card", () => {
     expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
   });
 
+  it("shows Assistant working while the task chat assistant works on an open task", () => {
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <WorkOrderCard
+            entry={buildWorkOrderListEntry({ ...order, state: "STATE_OPEN", taskChatAssistantWorking: true }, factory)}
+            organizationId="org-1"
+            factoryKey="RF"
+            canDispatch
+            canAssign
+            dispatchingOrderIds={new Set()}
+            isAssigneesSaving={false}
+            onDispatch={vi.fn().mockResolvedValue(undefined)}
+            onAssigneesSave={vi.fn().mockResolvedValue(undefined)}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId("work-order-card-assistant-working-wo-1")).toHaveTextContent("Assistant working");
+  });
+
   it("hides Agent question after the task leaves the backlog", () => {
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>

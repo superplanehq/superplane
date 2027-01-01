@@ -408,12 +408,8 @@ function invalidateFactoryWorkOrdersOnReconnect(
   void queryClient.invalidateQueries({
     queryKey: factoryQueryKeys.planningSessions(organizationId, factoryId),
   });
-  invalidateTaskActivity(
-    queryClient,
-    organizationId,
-    factoryId,
-    cachedWorkOrderIds(queryClient, organizationId, factoryId),
-  );
+  const orderIds = cachedWorkOrderIds(queryClient, organizationId, factoryId);
+  invalidateTaskActivity(queryClient, organizationId, factoryId, orderIds);
   void queryClient.invalidateQueries({
     predicate: (query) => isIncludeTaskRunQuery(query.queryKey),
   });
@@ -446,6 +442,7 @@ export function invalidateFactoryWorkOrderQueries(
   void queryClient.invalidateQueries({
     queryKey: factoryQueryKeys.planningSession(organizationId, factoryId, orderId),
   });
+  void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.taskChat(organizationId, factoryId, orderId) });
 }
 
 export function useFactoryWebsocket(organizationId: string, factoryId: string, enabled = true): void {
@@ -461,6 +458,7 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
       void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
       if (data.event === "factory_stage_run_updated") return;
       if (refreshWorkspaceEvent(queryClient, organizationId, factoryId, data.payload?.reason)) return;
+      if (data.payload?.reason === "task_chat_assistant") invalidateOrdersList(queryClient, organizationId, factoryId);
       if (data.payload?.reason === "order.labels.updated") {
         void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.taskLabels(organizationId, factoryId) });
       }
@@ -538,6 +536,8 @@ function refreshWorkspaceEvent(
       void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.detail(organizationId, factoryId) });
       void invalidateWorkspaceModelQueries(queryClient, organizationId, factoryId);
       return true;
+    // A task chat turn started or ended: only the list carries that state.
+    case "task_chat_wait":
     case "runner_capacity":
       invalidateOrdersList(queryClient, organizationId, factoryId);
       void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.planningSessions(organizationId, factoryId) });

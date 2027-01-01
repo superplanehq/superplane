@@ -68,6 +68,13 @@ func (s *Server) handleRunnerUpdateTaskLabels(w http.ResponseWriter, r *http.Req
 	if err := decodeRunnerJSON(w, r, &request, runnerTaskCreateBodyMaxBytes); err != nil {
 		return
 	}
+	redact, ok := s.planningPublicationRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	for i := range request.Add {
+		request.Add[i] = redact(request.Add[i])
+	}
 	target, ok := s.runnerMutationTarget(w, r, scope, request.Task)
 	if !ok {
 		return

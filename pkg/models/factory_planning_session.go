@@ -240,22 +240,39 @@ func FindPlanningSessionByRun(tx *gorm.DB, canvasRunID uuid.UUID) (*FactoryPlann
 
 // IsAnalysisSessionRun checks the run and its ancestors for current or earlier planning sessions.
 func IsAnalysisSessionRun(tx *gorm.DB, orgID, runID uuid.UUID) (bool, error) {
-	var found bool
+	var candidates []struct {
+		ID, WorkflowID, VersionID uuid.UUID
+		Marked                    bool
+	}
 	err := tx.Raw(`
 WITH RECURSIVE ancestry AS (
  SELECT id, parent_run_id FROM workflow_runs WHERE id = ?
  UNION
  SELECT r.id, r.parent_run_id FROM workflow_runs r JOIN ancestry a ON r.id = a.parent_run_id
 )
-SELECT EXISTS (
- SELECT 1 FROM factory_planning_sessions s JOIN ancestry a ON a.id = s.canvas_run_id
- WHERE s.organization_id = ? AND s.kind = ?
- UNION ALL
- SELECT 1 FROM workflow_runs r JOIN ancestry a ON a.id = r.id
- JOIN workflows w ON w.id = r.workflow_id
- WHERE w.organization_id = ? AND r.factory_context->'planningSession' = 'true'::jsonb
-)`, runID, orgID, PlanningSessionKindWorkOrderAnalysis, orgID).Row().Scan(&found)
-	return found, err
+ SELECT id, workflow_id, version_id, marked FROM (
+   SELECT r.id, r.workflow_id, r.version_id, COALESCE(r.factory_context->'planningSession' = 'true'::jsonb, false)
+     OR EXISTS (SELECT 1 FROM factory_planning_sessions s WHERE s.canvas_run_id = a.id AND s.organization_id = ? AND s.kind = ?) AS marked,
+     r.node_id = ? AND EXISTS (SELECT 1 FROM factory_work_order_refinement_runs ref WHERE ref.run_id = a.id) AS linked_backlog_candidate
+   FROM ancestry a JOIN workflow_runs r ON r.id = a.id
+   JOIN workflows w ON w.id = r.workflow_id WHERE w.organization_id = ?
+ ) scoped WHERE marked OR linked_backlog_candidate`, runID, orgID, PlanningSessionKindWorkOrderAnalysis, FactoryAppBacklogTriggerID, orgID).Scan(&candidates).Error
+	if err != nil {
+		return false, err
+	}
+	for _, run := range candidates {
+		if run.Marked {
+			return true, nil
+		}
+		version, err := FindCanvasVersionInTransaction(tx, run.WorkflowID, run.VersionID)
+		if err != nil {
+			return false, err
+		}
+		if IsBacklogFactoryApp(version.Nodes, version.Edges) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // EndPlanningSessionForFinishedRun closes the planning session when the canvas

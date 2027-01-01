@@ -37,7 +37,8 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 	hasSecretEnvironment := slices.ContainsFunc(spec.Environment, func(variable runner.TaskEnvironmentVariable) bool {
 		return variable.Name == runner.EnvSecretNames
 	})
-	if !hasSecretEnvironment && len(spec.Authorization) == 0 && !spec.ClaudeSubscription && spec.CodexImplement == nil {
+	isolatedCodex := spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment)
+	if !hasSecretEnvironment && !isolatedCodex && len(spec.Authorization) == 0 && !spec.ClaudeSubscription && spec.CodexImplement == nil {
 		return complete.Result, complete.Error
 	}
 	redact := spec.OutputRedactor()
