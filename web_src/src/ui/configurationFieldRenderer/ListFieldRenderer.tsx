@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Accordion, AccordionContent, AccordionItem } from "@/ui/accordion";
 import { DayInYearFieldRenderer } from "./DayInYearFieldRenderer";
 import type { FieldRendererProps, ValidationError } from "./types";
+import type { ConfigurationListItemDefinition } from "@/api-client";
 import { ConfigurationFieldRenderer } from "./index";
 import { listFieldItemTitle } from "./listFieldItemTitle";
 import { useListFieldDragReorder } from "./useListFieldDragReorder";
@@ -31,6 +32,15 @@ function getApproverKey(item: Record<string, unknown>) {
     return `group:${item.group}`;
   }
   return undefined;
+}
+
+function isApprovalList(itemDefinition?: ConfigurationListItemDefinition) {
+  return (
+    itemDefinition?.type === "object" &&
+    Array.isArray(itemDefinition.schema) &&
+    itemDefinition.schema.some((schemaField) => schemaField.name === "type") &&
+    itemDefinition.schema.some((schemaField) => ["user", "role", "group"].includes(schemaField.name || ""))
+  );
 }
 
 export const ListFieldRenderer: React.FC<ExtendedFieldRendererProps> = ({
@@ -62,11 +72,6 @@ export const ListFieldRenderer: React.FC<ExtendedFieldRendererProps> = ({
   itemsRef.current = items;
   const itemLabel = listOptions?.itemLabel || "Item";
   const canAddMore = maxItems === undefined || items.length < maxItems;
-  const isApprovalItemsList =
-    itemDefinition?.type === "object" &&
-    Array.isArray(itemDefinition.schema) &&
-    itemDefinition.schema.some((schemaField) => schemaField.name === "type") &&
-    itemDefinition.schema.some((schemaField) => ["user", "role", "group"].includes(schemaField.name || ""));
 
   // Keep Accordion controlled for its full lifetime: use "" as the "closed" value.
   const [openItem, setOpenItem] = React.useState<string>("");
@@ -129,7 +134,7 @@ export const ListFieldRenderer: React.FC<ExtendedFieldRendererProps> = ({
   const updateItem = (index: number, newValue: unknown) => {
     const newItems = [...itemsRef.current];
     newItems[index] = newValue;
-    if (isApprovalItemsList) {
+    if (isApprovalList(itemDefinition)) {
       const newKey =
         newValue && typeof newValue === "object" ? getApproverKey(newValue as Record<string, unknown>) : undefined;
       if (newKey) {
@@ -152,7 +157,7 @@ export const ListFieldRenderer: React.FC<ExtendedFieldRendererProps> = ({
 
     const itemValues =
       item && typeof item === "object" ? (item as Record<string, unknown>) : ({} as Record<string, unknown>);
-    const nestedValues = isApprovalItemsList
+    const nestedValues = isApprovalList(itemDefinition)
       ? {
           ...itemValues,
           __listItems: items,
