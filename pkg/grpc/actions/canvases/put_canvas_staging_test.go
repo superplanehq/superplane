@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases/changesets"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	_ "github.com/superplanehq/superplane/pkg/integrations/grafana"
 	_ "github.com/superplanehq/superplane/pkg/integrations/render"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
@@ -19,6 +21,45 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 )
+
+func TestCanvasWriteBoundariesRejectLiteralGrafanaCredentials(t *testing.T) {
+	r, ctx, canvas, version := setupLiveCanvasStaging(t)
+	db := database.DB(ctx)
+	const literal = "dummy-grafana-literal"
+	nodes := []models.Node{{
+		ID: "check", Name: "Check", Type: models.NodeTypeComponent,
+		Ref:           models.NodeRef{Component: &models.ComponentRef{Name: "grafana.createHttpSyntheticCheck"}},
+		Configuration: map[string]any{"request": `{"basicAuth":{"username":"demo","password":"` + literal + `"}}`},
+	}}
+	versionsBefore, err := models.ListCanvasVersionsInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	_, err = CreateCanvas(ctx, r.Registry, r.Encryptor, r.AuthService, "", r.Organization.ID, "New Grafana canvas", "", nil, nodes, nil)
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	assert.ErrorContains(t, err, "configuration.request.basicAuth.password")
+	assert.NotContains(t, err.Error(), literal)
+	invalidDraft := &yaml.Canvas{Spec: &yaml.CanvasSpec{Nodes: []yaml.Node{{
+		ID: "check", Component: "grafana.createHttpSyntheticCheck", Configuration: nodes[0].Configuration,
+	}}}}
+	content, err := invalidDraft.ToYAML()
+	require.NoError(t, err)
+	_, err = StageCanvasFiles(ctx, db, canvas, []*pb.CanvasRepositoryFileOperation{{Path: CanvasYAMLRepositoryPath, Content: []byte(content)}}, StagingOptions{Registry: r.Registry})
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	assert.ErrorContains(t, err, "configuration.request.basicAuth.password")
+	assert.NotContains(t, err.Error(), literal)
+
+	nodes[0].Configuration = map[string]any{"bearerToken": literal}
+	err = PublishGeneratedCanvasNodesWithOwner(ctx, db, canvas, nil, "Update generated canvas", nodes, nil,
+		changesets.CanvasPublisherOptions{Registry: r.Registry, OrgID: r.Organization.ID, Encryptor: r.Encryptor, AuthService: r.AuthService})
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	assert.ErrorContains(t, err, "configuration.bearerToken")
+	assert.NotContains(t, err.Error(), literal)
+	current, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	assert.Equal(t, version.ID, current.ID)
+	versionsAfter, err := models.ListCanvasVersionsInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	assert.Len(t, versionsAfter, len(versionsBefore))
+}
 
 func TestStagingKeepsTheLatestSavedValueAndRejectsMovedMarkers(t *testing.T) {
 	r, ctx, _, _ := setupLiveCanvasStaging(t)
@@ -55,11 +96,23 @@ func TestStagingKeepsTheLatestSavedValueAndRejectsMovedMarkers(t *testing.T) {
 	}
 	content, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, version)
 	require.NoError(t, err)
+	// Seed a draft written before the credential write guard.
+	_, err = models.UpsertStagedFile(db, canvas.ID, r.User, version.ID, canvas.OrganizationID, CanvasYAMLRepositoryPath, content)
+	require.NoError(t, err)
 	initial, err := yaml.CanvasFromYAML([]byte(content))
 	require.NoError(t, err)
-	require.NoError(t, stage(initial, ""))
 	protected, oldRevision := readDraft()
 	initial.Spec.Nodes[0].Configuration["value"] = "second-dummy-value"
+	err = stage(initial, oldRevision)
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	assert.Contains(t, err.Error(), "Select an organization secret.")
+	assert.NotContains(t, err.Error(), "second-dummy-value")
+	rows, err := models.ListStagedFilesForUser(db, canvas.ID, r.User)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, content, rows[0].Content)
+	initial.Spec.Nodes[0].Configuration["value"] = protected.Spec.Nodes[0].Configuration["value"]
+	initial.Spec.Nodes[0].Position.X++
 	require.NoError(t, stage(initial, oldRevision))
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(stage(protected, oldRevision)))
 
@@ -69,14 +122,14 @@ func TestStagingKeepsTheLatestSavedValueAndRejectsMovedMarkers(t *testing.T) {
 	draft.Spec.Nodes[0].ID = "env"
 	draft.Spec.Nodes[0].Name = "Renamed environment"
 	require.NoError(t, stage(draft, revision))
-	response, err := CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Keep replacement", "https://example.test", r.AuthService)
+	response, err := CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Keep saved credential", "https://example.test", r.AuthService)
 	require.NoError(t, err)
-	assert.NotContains(t, response.String(), "second-dummy-value")
+	assert.NotContains(t, response.String(), "first-dummy-value")
 	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
 	require.NoError(t, err)
 	require.Len(t, live.Nodes, 1)
 	assert.Equal(t, "Renamed environment", live.Nodes[0].Name)
-	assert.Equal(t, "second-dummy-value", live.Nodes[0].Configuration["value"])
+	assert.Equal(t, "first-dummy-value", live.Nodes[0].Configuration["value"])
 
 	draft, revision = readDraft()
 	copy, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)

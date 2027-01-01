@@ -46,6 +46,12 @@ Fields are grouped like other synthetic check components:
 - **Response validation**: SSL expectations, accepted status codes, and body/header regex rules (optional)
 - **Per-Check Alerts**: Optional Grafana synthetic monitoring alerts configured after check creation
 
+## Replace a saved credential
+
+Create a new password or token for the endpoint that Grafana checks. Store it as an organization secret. In **Request**, select its key in **Basic Auth** > **Password** or **Bearer Token**. Publish the canvas.
+
+Prefer a secret reference for credentials. If you use an expression, SuperPlane stores its evaluated value in execution history even though the API masks it. Old canvas versions, execution history, and backups can still contain plaintext. Keep access and retention controls in place. Revoke the old credential after in-flight runs and existing checks no longer need it.
+
 ## Output
 
 Returns the created check in **check**, including its ID, status, and safe settings.
@@ -90,14 +96,14 @@ func (c *CreateHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 		return err
 	}
 
+	payload, err := buildSyntheticCheckPayload(spec.SyntheticCheckSpecBase, ctx.Secrets)
+	if err != nil {
+		return err
+	}
+
 	client, err := NewSyntheticsClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
 		return fmt.Errorf("error creating grafana synthetics client: %w", err)
-	}
-
-	payload, err := buildSyntheticCheckPayload(spec.SyntheticCheckSpecBase)
-	if err != nil {
-		return err
 	}
 
 	created, err := client.CreateCheck(payload)

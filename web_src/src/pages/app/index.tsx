@@ -133,6 +133,7 @@ import { useFactoryConfigureInitialLayout } from "./useFactoryConfigureInitialLa
 import { resolveFactoryEmbedCanvasChrome, resolveFactoryEmbedSidebars } from "./factoryEmbedCanvasChrome";
 import { buildDuplicatedEdges, buildDuplicatedNodes } from "./lib/duplicate-nodes";
 import { getNodeIntegrationName, overlayIntegrationWarnings } from "./lib/node-integrations";
+import { getGrafanaCredentialFields, preserveGrafanaFlatSettings } from "./lib/grafana-credential-fields";
 import { renderCanvasNodeCustomField } from "./lib/render-canvas-node-custom-field";
 import { buildCanvasYamlExportPayload, materializeCanvasSpec } from "./lib/workflow-spec-files";
 import { getCustomFieldRenderer, getState, getStateMap } from "./mappers";
@@ -1891,7 +1892,7 @@ export function AppPage({
       if (node.type === "TYPE_ACTION" || node.type === "TYPE_TRIGGER") {
         const metadata =
           node.type === "TYPE_ACTION" ? allComponentsByName.get(node.component) : allTriggersByName.get(node.component);
-        configurationFields = metadata?.configuration || [];
+        configurationFields = getGrafanaCredentialFields(node, metadata?.configuration || []);
         displayLabel = metadata?.label || displayLabel;
         blockName = node.component;
         integrationName = node.component ? integrationNameByComponentName.get(node.component) : undefined;
@@ -2105,7 +2106,11 @@ export function AppPage({
 
           return {
             ...node,
-            configuration: updatedConfiguration,
+            configuration: preserveGrafanaFlatSettings(
+              node,
+              allComponentsByName.get(node.component)?.configuration ?? [],
+              updatedConfiguration,
+            ),
             name: updatedNodeName,
             integration: integrationRef,
             concurrency,
@@ -2139,6 +2144,7 @@ export function AppPage({
     },
     [
       canvas,
+      allComponentsByName,
       getCurrentWorkflowSnapshot,
       organizationId,
       canvasId,

@@ -45,12 +45,13 @@ func Test__CreateHTTPSyntheticCheck__Execute(t *testing.T) {
 	}
 
 	execCtx := &contexts.ExecutionStateContext{}
-	err := component.Execute(core.ExecutionContext{
+	ctx := core.ExecutionContext{
 		Configuration: map[string]any{
 			"job": "API health",
 			"request": map[string]any{
-				"target": "https://api.example.com/health",
-				"method": "GET",
+				"target":    "https://api.example.com/health",
+				"method":    "GET",
+				"basicAuth": map[string]any{"username": "check", "password": map[string]any{"secret": "probe", "key": "password"}},
 			},
 			"schedule": map[string]any{
 				"probes":    []string{"1"},
@@ -81,7 +82,12 @@ func Test__CreateHTTPSyntheticCheck__Execute(t *testing.T) {
 			},
 		},
 		ExecutionState: execCtx,
-	})
+	}
+	require.NoError(t, component.Setup(core.SetupContext{Configuration: ctx.Configuration, Metadata: &contexts.MetadataContext{}}))
+	require.ErrorContains(t, component.Execute(ctx), "cannot read the selected organization secret key")
+	assert.Empty(t, httpContext.Requests)
+	ctx.Secrets = &contexts.SecretsContext{Values: map[string][]byte{"probe/password": []byte("dummy-probe-password")}}
+	err := component.Execute(ctx)
 
 	require.NoError(t, err)
 	assert.Equal(t, "grafana.syntheticCheck.created", execCtx.Type)
@@ -100,6 +106,7 @@ func Test__CreateHTTPSyntheticCheck__Execute(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &requestPayload))
 	assert.Equal(t, float64(60000), requestPayload["frequency"])
 	settings := requestPayload["settings"].(map[string]any)["http"].(map[string]any)
+	assert.Equal(t, map[string]any{"username": "check", "password": "dummy-probe-password"}, settings["basicAuth"])
 	matches := settings["failIfHeaderMatchesRegexp"].([]any)
 	require.Len(t, matches, 1)
 	match := matches[0].(map[string]any)

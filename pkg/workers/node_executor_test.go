@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ import (
 type credentialTestAction struct{ core.Action }
 
 func (a credentialTestAction) Configuration() []configuration.Field {
-	return []configuration.Field{{Name: "password", Type: configuration.FieldTypeString, Sensitive: true, Required: true}}
+	return []configuration.Field{{Name: "password", Type: configuration.FieldTypeSecretKey, Sensitive: true, Required: true}}
 }
 
 func TestNodeExecutorProtectsSavedCredentialBoundary(t *testing.T) {
@@ -46,10 +47,17 @@ func TestNodeExecutorProtectsSavedCredentialBoundary(t *testing.T) {
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	db := database.DB(ctx)
 	const component, password = "credential-test", "dummy-provider-credential"
-	var received []any
+	secret, err := support.CreateSecret(t, r, map[string]string{"password": password})
+	require.NoError(t, err)
+	reference := map[string]any{"secret": secret.Name, "key": "password"}
+	var received []string
 	r.Registry.Actions[component] = credentialTestAction{impl.NewDummyAction(impl.DummyActionOptions{
 		Name: component, ExecuteFunc: func(ctx core.ExecutionContext) error {
-			received = append(received, ctx.Configuration.(map[string]any)["password"])
+			value, err := core.ResolveCredential(ctx.Configuration.(map[string]any)["password"], ctx.Secrets)
+			if err != nil {
+				return err
+			}
+			received = append(received, value)
 			return ctx.ExecutionState.Pass()
 		},
 	})}
@@ -61,20 +69,32 @@ func TestNodeExecutorProtectsSavedCredentialBoundary(t *testing.T) {
 	require.NoError(t, err)
 	version.Nodes = append(version.Nodes, models.Node{
 		ID: "provider", Name: "Provider", Type: models.NodeTypeComponent,
-		Ref: models.NodeRef{Component: &models.ComponentRef{Name: component}}, Configuration: map[string]any{"password": password},
+		Ref: models.NodeRef{Component: &models.ComponentRef{Name: component}}, Configuration: map[string]any{"password": reference},
 	})
 	version.Edges = append(version.Edges, models.Edge{SourceID: "start", TargetID: "provider", Channel: "default"})
 	content, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, version)
 	require.NoError(t, err)
 	_, err = canvases.StageCanvasFiles(ctx, db, canvas, []*pb.CanvasRepositoryFileOperation{{Path: "canvas.yaml", Content: []byte(content)}}, canvases.StagingOptions{Registry: r.Registry})
 	require.NoError(t, err)
+	staged, err := models.FindStagedFileForUser(db, canvas.ID, r.User, "canvas.yaml")
+	require.NoError(t, err)
+	assert.NotContains(t, staged.Content, password)
+	draft, err := yaml.CanvasDraftFromYAML([]byte(staged.Content))
+	require.NoError(t, err)
+	assert.Equal(t, reference, draft.Spec.Nodes[1].Configuration["password"])
 	committed, err := canvases.CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Set provider credential", "https://example.test", r.AuthService)
 	require.NoError(t, err)
 	assert.NotContains(t, committed.String(), password)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	providerIndex := slices.IndexFunc(live.Nodes, func(node models.Node) bool { return node.ID == "provider" })
+	require.NotEqual(t, -1, providerIndex)
+	assert.Equal(t, reference, live.Nodes[providerIndex].Configuration["password"])
 
 	root := support.EmitCanvasEventForNode(t, canvas.ID, "start", "default", nil)
 	node, err := models.FindCanvasNode(db, canvas.ID, "provider")
 	require.NoError(t, err)
+	assert.Equal(t, reference, node.Configuration.Data()["password"])
 	queueItem := models.CanvasNodeQueueItem{WorkflowID: canvas.ID, NodeID: node.NodeID, RunID: root.RunID, RootEventID: root.ID, EventID: root.ID}
 	require.NoError(t, db.Create(&queueItem).Error)
 	queue := NewNodeQueueWorker(r.Registry, "")
@@ -82,9 +102,39 @@ func TestNodeExecutorProtectsSavedCredentialBoundary(t *testing.T) {
 	executions, err := models.ListNodeExecutions(db, canvas.ID, node.NodeID, nil, nil, 10, nil)
 	require.NoError(t, err)
 	require.Len(t, executions, 1)
+	assert.Equal(t, reference, executions[0].Configuration.Data()["password"])
 	executor := newTestNodeExecutor(t, r)
 	require.NoError(t, executor.LockAndProcessNodeExecution(executions[0].ID))
-	require.Equal(t, []any{password}, received)
+	require.Equal(t, []string{password}, received)
+
+	// An expression keeps its existing snapshot behavior and stays masked in public history.
+	live.Nodes[providerIndex].Configuration["password"] = `{{ "dummy-expression-result" }}`
+	content, err = yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, live)
+	require.NoError(t, err)
+	_, err = canvases.StageCanvasFiles(ctx, db, canvas, []*pb.CanvasRepositoryFileOperation{{Path: "canvas.yaml", Content: []byte(content)}}, canvases.StagingOptions{Registry: r.Registry})
+	require.NoError(t, err)
+	_, err = canvases.CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Use an expression", "https://example.test", r.AuthService)
+	require.NoError(t, err)
+	node, err = models.FindCanvasNode(db, canvas.ID, "provider")
+	require.NoError(t, err)
+	root = support.EmitCanvasEventForNode(t, canvas.ID, "start", "default", nil)
+	queueItem = models.CanvasNodeQueueItem{WorkflowID: canvas.ID, NodeID: node.NodeID, RunID: root.RunID, RootEventID: root.ID, EventID: root.ID}
+	require.NoError(t, db.Create(&queueItem).Error)
+	require.NoError(t, queue.LockAndProcessNode(logrus.NewEntry(logrus.StandardLogger()), *node, time.Now()))
+	executions, err = models.ListNodeExecutions(db, canvas.ID, node.NodeID, nil, nil, 10, nil)
+	require.NoError(t, err)
+	require.Len(t, executions, 2)
+	var expressionExecution models.CanvasNodeExecution
+	for _, execution := range executions {
+		if execution.RootEventID == root.ID {
+			expressionExecution = execution
+		}
+	}
+	require.Equal(t, "dummy-expression-result", expressionExecution.Configuration.Data()["password"])
+	require.NoError(t, executor.LockAndProcessNodeExecution(expressionExecution.ID))
+	history, err := canvases.ListNodeExecutions(ctx, db, canvas, "provider", nil, nil, 10, nil, r.Registry)
+	require.NoError(t, err)
+	assert.NotContains(t, history.String(), "dummy-expression-result")
 
 	bad := support.CreateCanvasNodeExecution(t, canvas.ID, node.NodeID, root.ID, root.ID)
 	require.NoError(t, db.Model(bad).Update("configuration", datatypes.NewJSONType(map[string]any{
@@ -95,7 +145,7 @@ func TestNodeExecutorProtectsSavedCredentialBoundary(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.CanvasNodeExecutionResultFailed, failed.Result)
 	assert.Equal(t, `node "provider": unresolved saved value at configuration.password`, failed.ResultMessage)
-	assert.Equal(t, []any{password}, received)
+	assert.Equal(t, []string{password, "dummy-expression-result"}, received)
 }
 
 func newTestNodeExecutor(t *testing.T, r *support.ResourceRegistry) *NodeExecutor {
