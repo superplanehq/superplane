@@ -360,7 +360,7 @@ func (c *SendTextMessage) Setup(ctx core.SetupContext) error {
 	}
 
 	// Get channel info to store in metadata
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
 		return fmt.Errorf("failed to create Discord client: %w", err)
 	}
@@ -391,7 +391,7 @@ func (c *SendTextMessage) Execute(ctx core.ExecutionContext) error {
 		return errors.New("channel is required")
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
 		return fmt.Errorf("failed to create Discord client: %w", err)
 	}

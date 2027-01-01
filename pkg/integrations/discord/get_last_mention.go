@@ -136,7 +136,7 @@ func (c *GetLastMention) Setup(ctx core.SetupContext) error {
 		}
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
 		return fmt.Errorf("failed to create Discord client: %w", err)
 	}
@@ -183,7 +183,7 @@ func (c *GetLastMention) Execute(ctx core.ExecutionContext) error {
 		return fmt.Errorf("bot identity metadata is missing; reconnect the integration")
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
 		return fmt.Errorf("failed to create Discord client: %w", err)
 	}
