@@ -100,6 +100,20 @@ function stampCommittedCanvasDetailCache(
   });
 }
 
+async function commitStagedChanges(
+  mutation: CommitMutation,
+  commitMessage: string,
+  releaseCanvasUpdatedEcho?: () => void,
+): Promise<CanvasesCanvasVersion | undefined> {
+  try {
+    const response = await mutation.mutateAsync(commitMessage);
+    return response?.version;
+  } catch (error) {
+    releaseCanvasUpdatedEcho?.();
+    throw error;
+  }
+}
+
 export async function executeCommitStaging({
   organizationId,
   canvasId,
@@ -142,17 +156,12 @@ export async function executeCommitStaging({
 
   consoleMutationGenerationRef.current += 1;
   const releaseCanvasUpdatedEcho = registerIgnoredCanvasUpdatedEcho?.();
-  const previousVersionId = activeCanvasVersionId;
-  let committedVersionId: string;
-  let committedVersion: CanvasesCanvasVersion | undefined;
-  try {
-    const response = await commitCanvasStagingMutation.mutateAsync(commitMessage);
-    committedVersion = response?.version;
-    committedVersionId = committedVersion?.metadata?.id || activeCanvasVersionId;
-  } catch (error) {
-    releaseCanvasUpdatedEcho?.();
-    throw error;
-  }
+  const committedVersion = await commitStagedChanges(
+    commitCanvasStagingMutation,
+    commitMessage,
+    releaseCanvasUpdatedEcho,
+  );
+  const committedVersionId = committedVersion?.metadata?.id || activeCanvasVersionId;
 
   // Leave edit mode before touching caches so version-scoped hooks (console,
   // files, baselines) stop querying the pre-commit live version id.
@@ -166,7 +175,7 @@ export async function executeCommitStaging({
       queryClient,
       organizationId,
       canvasId,
-      previousVersionId,
+      previousVersionId: activeCanvasVersionId,
       committedVersionId,
     });
   }
