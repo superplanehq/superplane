@@ -91,6 +91,7 @@ import { organizationBillingQueryKey } from "./useOrganizationBilling";
 import {
   hashKey,
   keepPreviousData,
+  replaceEqualDeep,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -454,11 +455,15 @@ export function invalidateAfterTaskLabelDeletion(
   invalidateWorkOrderLists(queryClient, organizationId, factoryId);
 }
 
+const workOrderDetailReads = new WeakMap<object, Promise<unknown>>();
+const supersededWorkOrderDetailReads = new WeakSet<Promise<unknown>>();
+
 export function useWorkOrder(organizationId: string, factoryId: string, orderId: string) {
   const client = useQueryClient();
   return useQuery({
     queryKey: workOrderDetailKey(organizationId, factoryId, orderId),
     queryFn: async ({ signal, queryKey }): Promise<FactoriesWorkOrder | null> => {
+      const read = client.getQueryCache().find({ queryKey })?.promise;
       const response = await factoriesDescribeWorkOrder(
         withOrganizationHeader({
           organizationId,
@@ -469,7 +474,18 @@ export function useWorkOrder(organizationId: string, factoryId: string, orderId:
       if (!response.data?.order) {
         throw new Error("Task not found");
       }
-      return preserveTaskLabels(response.data.order, client.getQueryData<FactoriesWorkOrder | null>(queryKey));
+      const order = preserveTaskLabels(
+        { ...response.data.order },
+        client.getQueryData<FactoriesWorkOrder | null>(queryKey),
+      );
+      if (read) workOrderDetailReads.set(order, read);
+      return order;
+    },
+    structuralSharing: (current, incoming) => {
+      // Check at cache write time: dispatch can finish after the response arrives.
+      const read = incoming && typeof incoming === "object" ? workOrderDetailReads.get(incoming) : undefined;
+      if (read && supersededWorkOrderDetailReads.has(read) && current !== undefined) return current;
+      return replaceEqualDeep(current, incoming);
     },
     enabled: (query) => Boolean(organizationId && factoryId && orderId) && query.state.data !== null,
     select: (order) => order ?? undefined,
@@ -797,6 +813,32 @@ export function useUpdateWorkOrderAssignees(organizationId: string, factoryId: s
   });
 }
 
+function reconcileDispatchedWorkOrderDetail(
+  client: ReturnType<typeof useQueryClient>,
+  queryKey: ReturnType<typeof workOrderDetailKey>,
+  order: FactoriesWorkOrder,
+) {
+  const filter = { queryKey, exact: true };
+  const query = client.getQueryCache().find(filter);
+  const pending = query?.state.fetchStatus !== "idle" ? query?.promise : undefined;
+  const refreshQueued = pending && supersededWorkOrderDetailReads.has(pending);
+  if (pending) supersededWorkOrderDetailReads.add(pending);
+  client.setQueryData<FactoriesWorkOrder>(queryKey, (previous) => preserveTaskLabels(order, previous));
+
+  const refresh = () => client.invalidateQueries(filter, { cancelRefetch: false });
+  if (!pending) {
+    void refresh();
+    return;
+  }
+  if (refreshQueued) return;
+
+  // Let the old read settle before starting a read that can see the dispatch.
+  const refreshAfterPendingRead = () => {
+    if (client.getQueryCache().find(filter)?.promise === pending) void refresh();
+  };
+  void pending.then(refreshAfterPendingRead, refreshAfterPendingRead);
+}
+
 export function useDispatchWorkOrder(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
   const guardSubscriptionAction = useSubscriptionActionGuard(organizationId, factoryId);
@@ -875,17 +917,20 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
       // Backlog before the invalidated queries below refetch.
       applyWorkOrderToListCaches(queryClient, organizationId, factoryId, variables.orderId, order);
       context?.optimisticMove?.clear();
-      queryClient.setQueryData<FactoriesWorkOrder>(
-        workOrderDetailKey(organizationId, factoryId, variables.orderId),
-        (previous) => preserveTaskLabels(order, previous),
-      );
-      invalidateWorkOrderLists(queryClient, organizationId, factoryId);
+      for (const id of new Set([variables.orderId, order.id, order.number])) {
+        if (!id) continue;
+        const queryKey = workOrderDetailKey(organizationId, factoryId, id);
+        if (id === variables.orderId || queryClient.getQueryState(queryKey)) {
+          reconcileDispatchedWorkOrderDetail(queryClient, queryKey, order);
+        }
+        void queryClient.invalidateQueries({ queryKey, predicate: (query) => query.queryKey.length > queryKey.length });
+      }
+      void queryClient.invalidateQueries({ queryKey: workOrdersKey(organizationId, factoryId), exact: true });
       void queryClient.invalidateQueries({
-        queryKey: workOrderDetailKey(organizationId, factoryId, variables.orderId),
+        queryKey: factoryQueryKeys.historicalWorkOrders(organizationId, factoryId),
+        exact: true,
       });
-      void queryClient.invalidateQueries({
-        queryKey: workOrderEventsKey(organizationId, factoryId, variables.orderId),
-      });
+      void queryClient.invalidateQueries({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
     },
   });
 }

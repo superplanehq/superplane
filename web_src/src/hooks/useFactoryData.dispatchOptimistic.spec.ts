@@ -7,26 +7,25 @@ import type { FactoriesFactory, FactoriesWorkOrder } from "@/api-client";
 import { buildLinePhaseBoard, collectLineBacklogOrders } from "@/pages/factories/lib/linePhaseRuns";
 import type { WorkOrdersPage } from "@/pages/factories/lib/workOrderListPagination";
 
-const { factoriesDispatchWorkOrder, factoriesResumeHandOffWorkOrder, factoriesListWorkOrders } = vi.hoisted(() => ({
+const api = vi.hoisted(() => ({
+  factoriesDescribeWorkOrder: vi.fn(),
   factoriesDispatchWorkOrder: vi.fn(),
   factoriesResumeHandOffWorkOrder: vi.fn(),
   factoriesListWorkOrders: vi.fn(),
 }));
 
-vi.mock("@/api-client", () => ({
-  factoriesDispatchWorkOrder,
-  factoriesResumeHandOffWorkOrder,
-  factoriesListWorkOrders,
-}));
+vi.mock("@/api-client", () => api);
 
 import {
   factoryQueryKeys,
   useDispatchWorkOrder,
   useFactoryWorkOrders,
   useFactoryWorkOrdersPage,
+  useWorkOrder,
 } from "./useFactoryData";
 import { applyWorkOrderToListCaches, removeWorkOrderFromListCaches } from "./workOrderListCache";
 
+const { factoriesDispatchWorkOrder, factoriesResumeHandOffWorkOrder, factoriesListWorkOrders } = api;
 const ORGANIZATION_ID = "org-1";
 const FACTORY_ID = "factory-1";
 
@@ -79,10 +78,7 @@ function seedPendingHandoff(source: "detail" | "list" | "page") {
 
 describe("useDispatchWorkOrder optimistic cache patch", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    factoriesDispatchWorkOrder.mockReset();
-    factoriesResumeHandOffWorkOrder.mockReset();
-    factoriesListWorkOrders.mockReset();
+    for (const mock of Object.values(api)) mock.mockReset();
   });
 
   it("moves the card to the first phase column before the dispatch request resolves", async () => {
@@ -404,46 +400,54 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     expect(ordersInCache(client).map(({ id }) => id)).toEqual(["b", "c"]);
   });
 
-  it("writes the server order into the cache once the dispatch resolves", async () => {
-    const serverOrder: FactoriesWorkOrder = {
-      id: "wo-1",
-      title: "Fix the outage",
+  it("keeps the confirmed task visible while pending detail reads finish and refresh", async () => {
+    const draft = { ...draftOrder(), id: "wo-1", number: "1" };
+    const started: FactoriesWorkOrder = {
+      ...draft,
       state: "STATE_OPEN",
       lineDispatches: [
-        {
-          id: "dispatch-real-1",
-          line: { id: LINE.id, name: LINE.name },
-          state: "STATE_ACTIVE",
-          createdAt: "2026-08-31T00:00:00.000Z",
-          stepExecutions: [
-            {
-              id: "execution-real-1",
-              stepIndex: 0,
-              state: "STATE_PENDING",
-              createdAt: "2026-08-31T00:00:00.000Z",
-              updatedAt: "2026-08-31T00:00:00.000Z",
-              run: { id: "run-real-1", appId: "app-build" },
-            },
-          ],
-        },
+        { id: "dispatch-real-1", line: LINE, stepExecutions: [{ id: "execution-real-1", stepIndex: 0 }] },
       ],
     };
-    factoriesDispatchWorkOrder.mockResolvedValue({ data: { order: serverOrder } });
+    const fresh = { ...started, title: "Fresh server title" };
+    const client = seedClient([draft]);
+    const detailKey = factoryQueryKeys.workOrderDetail(ORGANIZATION_ID, FACTORY_ID, draft.number);
+    client.setQueryData(detailKey, draft);
+    const staleRead = deferredOrderResponse();
+    const freshRead = deferredOrderResponse();
+    const describeOrder = api.factoriesDescribeWorkOrder;
+    describeOrder
+      .mockImplementationOnce(
+        ({ signal }: { signal: AbortSignal }) =>
+          new Promise((resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            void staleRead.promise.then(resolve);
+          }),
+      )
+      .mockReturnValue(freshRead.promise);
+    factoriesDispatchWorkOrder.mockResolvedValue({ data: { order: started } });
+    const { result } = renderHook(
+      () => ({
+        dispatch: useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID),
+        detail: useWorkOrder(ORGANIZATION_ID, FACTORY_ID, draft.number),
+      }),
+      { wrapper: createWrapper(client) },
+    );
+    await waitFor(() => expect(describeOrder).toHaveBeenCalledTimes(1));
+    await act(() => result.current.dispatch.mutateAsync({ orderId: draft.id, lineName: LINE.name }));
 
-    const queryClient = seedClient([draftOrder()]);
-    const { result } = renderHook(() => useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID), {
-      wrapper: createWrapper(queryClient),
-    });
+    expect(describeOrder.mock.calls[0]?.[0].signal.aborted).toBe(false);
+    expect(describeOrder).toHaveBeenCalledTimes(1);
+    expect(client.getQueryData(detailKey)).toEqual(started);
+    expect(ordersInCache(client)[0]).toMatchObject(started);
 
-    await act(async () => {
-      await result.current.mutateAsync({ orderId: "wo-1", lineName: "hotfix" });
-    });
+    await act(async () => staleRead.finish({ data: { order: draft } }));
+    await waitFor(() => expect(describeOrder).toHaveBeenCalledTimes(2));
+    expect(client.getQueryData(detailKey)).toEqual(started);
 
-    const orders = ordersInCache(queryClient);
-    expect(orders.find((order) => order.id === "wo-1")).toMatchObject(serverOrder);
-
-    const board = buildLinePhaseBoard(LINE, orders);
-    expect(board[0]?.runs.map((run) => run.workOrderId)).toContain("wo-1");
+    await act(async () => freshRead.finish({ data: { order: fresh } }));
+    await waitFor(() => expect(result.current.detail.data).toEqual(fresh));
+    expect(factoriesDispatchWorkOrder).toHaveBeenCalledTimes(1);
   });
 
   it("falls back to invalidate-only when the line isn't in the factory-detail cache yet", async () => {
@@ -539,4 +543,10 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
 
 function queryOrders(client: QueryClient, key: readonly unknown[]) {
   return client.getQueryData<InfiniteData<WorkOrdersPage>>(key)?.pages.flatMap((page) => page.orders);
+}
+
+function deferredOrderResponse() {
+  let finish!: (response: { data: { order: FactoriesWorkOrder } }) => void;
+  const promise = new Promise<Parameters<typeof finish>[0]>((resolve) => (finish = resolve));
+  return { promise, finish };
 }
