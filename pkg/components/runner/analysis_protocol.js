@@ -7,7 +7,7 @@ const ANALYSIS_PROTOCOL_REVIEW = fs.readFileSync(path.join(__dirname, "analysis_
 
 function analysisProtocol(toolPrefix = "") {
   return ANALYSIS_PROTOCOL_REVIEW.replace(
-    /\b(?:propose_plan|get_artifact|list_members|assign_task_owner|list_task_labels|update_task_labels)\b/g,
+    /\b(?:add_artifact|add_checks|ask_user|get_artifact|list_members|assign_task_owner|list_task_labels|update_task_labels)\b/g,
     (tool) => toolPrefix + tool,
   );
 }

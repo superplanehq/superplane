@@ -57,6 +57,7 @@ import { useTaskRunsContext } from "../taskRuns/taskRunsContext";
 type AutomationsConsoleVariantProps = {
   labelControl?: ReactNode;
   fixture: SplitRunFixture;
+  targetRunId?: string;
   organizationId?: string;
   factoryId?: string;
   orderId?: string;
@@ -93,6 +94,7 @@ type AutomationsConsoleVariantProps = {
 export function AutomationsConsoleVariant({
   labelControl,
   fixture,
+  targetRunId,
   organizationId,
   factoryId,
   orderId,
@@ -134,6 +136,7 @@ export function AutomationsConsoleVariant({
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]" data-testid="redesign-console-variant">
       <ConsoleTimeline
+        targetRunId={targetRunId}
         fixture={fixture}
         columns={columns}
         markers={markers}
@@ -227,6 +230,7 @@ function consoleColumns(
 
 function ConsoleTimeline({
   fixture,
+  targetRunId,
   columns,
   markers,
   currentColumn,
@@ -250,6 +254,7 @@ function ConsoleTimeline({
   onRerunStep,
 }: {
   fixture: SplitRunFixture;
+  targetRunId?: string;
   columns: ConsoleColumn[];
   markers: ColumnMarker[];
   currentColumn: number;
@@ -291,6 +296,7 @@ function ConsoleTimeline({
         ) : null}
         {columns.map((column, index) => (
           <ColumnTimelineItem
+            targetRunId={targetRunId}
             key={column.id}
             column={column}
             index={index}
@@ -318,6 +324,7 @@ function ConsoleTimeline({
 
 function ColumnTimelineItem({
   column,
+  targetRunId,
   index,
   step,
   marker,
@@ -336,6 +343,7 @@ function ColumnTimelineItem({
   onRerunStep,
 }: {
   column: ConsoleColumn;
+  targetRunId?: string;
   index: number;
   step: number;
   marker: ColumnMarker;
@@ -387,6 +395,7 @@ function ColumnTimelineItem({
           ) : null
         ) : (
           <ColumnRunList
+            targetRunId={targetRunId}
             automations={column.automations}
             taskRuns={column.taskRuns}
             collapsed={backlogCollapsed(column.id, index + 1 < currentColumn, runCount)}

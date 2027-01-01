@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +31,117 @@ func (o *FactoryWorkOrder) RecordRefinementRun(tx *gorm.DB, runID uuid.UUID) err
 		WorkOrderID: o.ID,
 		CreatedAt:   time.Now(),
 	}).Error
+}
+
+// FindRefinementWorkOrder returns the task linked to a planning run.
+func FindRefinementWorkOrder(tx *gorm.DB, runID uuid.UUID) (*FactoryWorkOrder, error) {
+	var link FactoryWorkOrderRefinementRun
+	err := tx.Where("run_id = ?", runID).First(&link).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrFactoryWorkOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var order FactoryWorkOrder
+	err = tx.Where("id = ?", link.WorkOrderID).First(&order).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrFactoryWorkOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &order, nil
+}
+
+// IsTaskPlanningRun distinguishes Planning from other linked column runs.
+func IsTaskPlanningRun(tx *gorm.DB, workOrderID, runID uuid.UUID) (bool, error) {
+	order, err := FindRefinementWorkOrder(tx, runID)
+	if errors.Is(err, ErrFactoryWorkOrderNotFound) {
+		return false, nil
+	}
+	if err != nil || order.ID != workOrderID {
+		return false, err
+	}
+	run, err := FindUnscopedCanvasRun(tx, runID)
+	if err != nil {
+		return false, err
+	}
+	return isBacklogPlanningRun(tx, run)
+}
+
+func isBacklogPlanningRun(tx *gorm.DB, run *CanvasRun) (bool, error) {
+	if run.NodeID != FactoryAppBacklogTriggerID {
+		return false, nil
+	}
+	version, err := FindCanvasVersionInTransaction(tx, run.WorkflowID, run.VersionID)
+	return err == nil && IsBacklogFactoryApp(version.Nodes, version.Edges), err
+}
+
+func (o *FactoryWorkOrder) unfinishedPlanningRuns(tx *gorm.DB) ([]CanvasRun, error) {
+	var candidates []CanvasRun
+	err := tx.Model(&CanvasRun{}).Select("workflow_runs.*").
+		Joins("JOIN factory_work_order_refinement_runs ref ON ref.run_id = workflow_runs.id").
+		Where("ref.work_order_id = ? AND workflow_runs.node_id = ? AND workflow_runs.state <> ?", o.ID, FactoryAppBacklogTriggerID, CanvasRunStateFinished).
+		Order("workflow_runs.id").Find(&candidates).Error
+	if err != nil {
+		return nil, err
+	}
+	var runs []CanvasRun
+	for _, run := range candidates {
+		planning, err := isBacklogPlanningRun(tx, &run)
+		if err != nil {
+			return nil, err
+		}
+		if planning {
+			runs = append(runs, run)
+		}
+	}
+	return runs, nil
+}
+
+// LatestPlanningRun returns the newest Planning run of the task, or nil.
+func (o *FactoryWorkOrder) LatestPlanningRun(tx *gorm.DB) (*CanvasRun, error) {
+	var candidates []CanvasRun
+	err := tx.Model(&CanvasRun{}).Select("workflow_runs.*").
+		Joins("JOIN factory_work_order_refinement_runs ref ON ref.run_id = workflow_runs.id").
+		Where("ref.work_order_id = ? AND workflow_runs.node_id = ?", o.ID, FactoryAppBacklogTriggerID).
+		Order("workflow_runs.created_at DESC, workflow_runs.id DESC").Find(&candidates).Error
+	if err != nil {
+		return nil, err
+	}
+	for i := range candidates {
+		planning, err := isBacklogPlanningRun(tx, &candidates[i])
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if planning {
+			return &candidates[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// LockUnfinishedPlanningRuns waits for a finalizer that ends a Planning run.
+// It reports whether a Planning run is still open.
+func (o *FactoryWorkOrder) LockUnfinishedPlanningRuns(tx *gorm.DB) (bool, error) {
+	runs, err := o.unfinishedPlanningRuns(tx)
+	if err != nil || len(runs) == 0 {
+		return false, err
+	}
+	ids := make([]uuid.UUID, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	var locked []CanvasRun
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id IN ?", ids).Order("id").Find(&locked).Error; err != nil {
+		return false, err
+	}
+	runs, err = o.unfinishedPlanningRuns(tx)
+	return len(runs) > 0, err
 }
 
 // ListRefinementAttempts includes earlier chats and unfinished runs. Older

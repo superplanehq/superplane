@@ -7,8 +7,8 @@ const { createClient } = require("./superplane_mcp/client");
 const registry = require("./superplane_mcp/registry");
 const integrations = require("./superplane_mcp/modules/integrations");
 
-const labelFlags = ["name", "title", "key"];
-const labelAlias = { name: "title" };
+const labelFlags = ["name", "title", "key", "base-version"];
+const labelAlias = { name: "title", "base-version": "base_version" };
 
 const review = require("./superplane_mcp/modules/review");
 const COMMANDS = [
@@ -100,13 +100,6 @@ const COMMANDS = [
     tool: "close_task",
   },
   {
-    words: ["task", "plan"],
-    usage: "superplane task plan [--file PATH] [--scores PATH] [--survey PATH]",
-    flags: ["file", "scores", "survey"],
-    tool: "propose_plan",
-    prepare: planInput,
-  },
-  {
     words: ["task", "evidence", "unavailable"],
     usage: "superplane task evidence unavailable --reason TEXT --attempts PATH",
     flags: ["reason", "attempts"],
@@ -129,7 +122,7 @@ const COMMANDS = [
   },
   {
     words: ["task", "artifact", "add-link"],
-    usage: "superplane task artifact add-link --url URL [--name NAME] [--key KEY]",
+    usage: "superplane task artifact add-link --url URL [--name NAME] [--key KEY] [--base-version N]",
     flags: ["url", ...labelFlags],
     alias: labelAlias,
     required: ["url"],
@@ -139,7 +132,7 @@ const COMMANDS = [
   },
   {
     words: ["task", "artifact", "add-markdown"],
-    usage: "superplane task artifact add-markdown --file PATH [--name NAME] [--key KEY]",
+    usage: "superplane task artifact add-markdown --file PATH [--name NAME] [--key KEY] [--base-version N]",
     flags: ["file", ...labelFlags],
     alias: labelAlias,
     required: ["file"],
@@ -149,7 +142,7 @@ const COMMANDS = [
   },
   {
     words: ["task", "artifact", "add-file"],
-    usage: "superplane task artifact add-file --file PATH [--poster PATH] [--name NAME] [--key KEY]",
+    usage: "superplane task artifact add-file --file PATH [--poster PATH] [--name NAME] [--key KEY] [--base-version N]",
     flags: ["file", "poster", ...labelFlags],
     alias: { file: "path", poster: "posterPath", ...labelAlias },
     required: ["path"],
@@ -362,17 +355,6 @@ function shellPaths(input) {
   return resolved;
 }
 
-function planInput(input) {
-  const body = {};
-  if (input.file) body.spec = readText(input.file);
-  if (input.scores) body.scores = readJSON(input.scores);
-  if (input.survey) body.survey = readJSON(input.survey);
-  if (!body.spec && !body.scores && !body.survey) {
-    throw new Error("usage: superplane task plan [--file PATH] [--scores PATH] [--survey PATH]");
-  }
-  return body;
-}
-
 function evidenceUnavailableInput(input) {
   return { reason: input.reason, attempts: readJSON(input.attempts) };
 }
@@ -387,7 +369,13 @@ function pullRequestInput(input) {
 }
 
 function markdownInput(input) {
-  return { type: "markdown", body: readText(input.file), title: input.title, key: input.key };
+  return {
+    type: "markdown",
+    body: readText(input.file),
+    title: input.title,
+    key: input.key,
+    base_version: input.base_version,
+  };
 }
 
 function render(result) {

@@ -78,7 +78,7 @@ describe("queued task planning", () => {
       );
 
       expect(screen.queryByRole("status", { name: "Queued for planning" })).not.toBeInTheDocument();
-      expect(screen.getByRole("status")).toBeVisible();
+      expect(screen.getByRole("status", { name: "Clarity. Analyzing" })).toBeVisible();
     },
   );
 });

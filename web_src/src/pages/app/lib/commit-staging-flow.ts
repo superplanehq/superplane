@@ -100,6 +100,14 @@ function stampCommittedCanvasDetailCache(
   });
 }
 
+async function flushPendingEdits(
+  flushNodeSettings?: () => Promise<void>,
+  flushRepositoryFileStaging?: () => Promise<void>,
+) {
+  await flushNodeSettings?.();
+  await flushRepositoryFileStaging?.();
+}
+
 export async function executeCommitStaging({
   organizationId,
   canvasId,
@@ -133,8 +141,7 @@ export async function executeCommitStaging({
   registerIgnoredCanvasUpdatedEcho?: () => () => void;
   onCommittedVersionId?: (versionId: string) => void;
 }): Promise<boolean> {
-  await flushNodeSettings?.();
-  await flushRepositoryFileStaging?.();
+  await flushPendingEdits(flushNodeSettings, flushRepositoryFileStaging);
   const isReady = await ensureVersionActionDraftReady("Unable to prepare staged changes for commit");
   if (!isReady) {
     return false;

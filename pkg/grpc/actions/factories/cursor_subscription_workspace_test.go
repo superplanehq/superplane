@@ -496,11 +496,20 @@ func TestCursorPlanningRetainsQueuedModelWhenDraftChanges(t *testing.T) {
 	require.Equal(t, app.Name, placement.AutomationName)
 	require.NotEmpty(t, placement.Trigger)
 	require.NoError(t, order.SetRefinementModel(db, "default"))
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "cursor-revision", PayloadHash: "test", Instructions: "Use the updated fixture.", Revision: datatypes.JSON(`{"branch":"existing-work"}`),
+	})
+	require.NoError(t, err)
+	require.NoError(t, request.BindRun(db, run.ID, "accepted", nil))
 	cfg := findIntakeNode(resetTestLiveVersion(t, app).Nodes, "agent").Configuration
 	built, err := contexts.NewNodeConfigurationBuilder(db, app.ID).WithRunID(run.ID).WithNodeID("agent").Build(cfg)
 	require.NoError(t, err)
 	require.Equal(t, "chosen", built["model"])
 	require.Equal(t, "thinking=high", built["cursorVariant"])
+	require.Contains(t, built["additionalInstructions"], "Use the updated fixture.")
+	require.Contains(t, built["additionalInstructions"], "Branch: existing-work")
 	history, err := DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, history.Order.RefinementRuns, 1)

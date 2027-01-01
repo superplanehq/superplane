@@ -2,6 +2,7 @@ package contexts
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,10 +17,14 @@ import (
 // StartBacklogCustomAutomation emits task context and stores task authority
 // before the event is delivered to a runner.
 func StartBacklogCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, canvas *models.Canvas, order *models.FactoryWorkOrder, automatic bool) (*models.CanvasEvent, error) {
+	return startBacklogCustomAutomation(tx, factoryModel, canvas, order, taskAutomationStartMode(automatic), automatic)
+}
+
+func startBacklogCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, canvas *models.Canvas, order *models.FactoryWorkOrder, mode string, deduplicate bool) (*models.CanvasEvent, error) {
 	if factoryModel == nil || canvas == nil || canvas.FactoryID == nil || *canvas.FactoryID != factoryModel.ID || canvas.ColumnKey == nil || *canvas.ColumnKey != models.CanvasColumnKeyBacklog || order == nil {
 		return nil, grpcerrors.FailedPrecondition(errors.New("task is not in Backlog"), "The task is not in Backlog.")
 	}
-	node, err := taskAutomationEntry(tx, canvas, taskAutomationStartMode(automatic))
+	node, err := taskAutomationEntry(tx, canvas, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +44,7 @@ func StartBacklogCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, can
 		}
 		events := NewEventContext(db, node, nil, func(events []models.CanvasEvent) { created = append(created, events...) })
 		payload := workOrderCreatedPayload(db, order)
-		if automatic {
+		if deduplicate {
 			entry, err := order.BacklogEntryID(db)
 			if err != nil {
 				return err
@@ -74,11 +79,15 @@ func StartBacklogCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, can
 
 // StartTaskColumnCustomAutomation starts an Implement or Done automation for one task.
 func StartTaskColumnCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, canvas *models.Canvas, order *models.FactoryWorkOrder, automatic bool) (*models.CanvasEvent, error) {
+	return startTaskColumnCustomAutomation(tx, factoryModel, canvas, order, taskAutomationStartMode(automatic), automatic, taskColumnDedupKey)
+}
+
+func startTaskColumnCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, canvas *models.Canvas, order *models.FactoryWorkOrder, mode string, deduplicate bool, checkColumn func(*gorm.DB, *models.FactoryWorkOrder, string) (string, error)) (*models.CanvasEvent, error) {
 	column, message, ok := taskColumnAutomation(canvas, factoryModel, order)
 	if !ok {
 		return nil, grpcerrors.FailedPrecondition(errors.New("task is not in this column"), "The task is not in this column.")
 	}
-	node, err := taskAutomationEntry(tx, canvas, taskAutomationStartMode(automatic))
+	node, err := taskAutomationEntry(tx, canvas, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +96,7 @@ func StartTaskColumnCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, 
 		if err := order.LockForUpdate(db); err != nil {
 			return err
 		}
-		dedupKey, err := taskColumnDedupKey(db, order, column)
+		dedupKey, err := checkColumn(db, order, column)
 		if err != nil {
 			return grpcerrors.FailedPrecondition(err, message)
 		}
@@ -99,7 +108,7 @@ func StartTaskColumnCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, 
 		}
 		events := NewEventContext(db, node, nil, func(events []models.CanvasEvent) { created = append(created, events...) })
 		payload := workOrderCreatedPayload(db, order)
-		if automatic {
+		if deduplicate {
 			if err := events.EmitDeduplicated(factory.OnWorkOrderPayloadType, payload, dedupKey); err != nil {
 				return err
 			}
@@ -128,6 +137,58 @@ func StartTaskColumnCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, 
 	return &created[0], nil
 }
 
+func CanStartTaskChatCustomAutomation(canvas *models.Canvas, version *models.CanvasVersion) bool {
+	return taskChatCustomAutomationMode(canvas, version) != ""
+}
+
+func taskChatCustomAutomationMode(canvas *models.Canvas, version *models.CanvasVersion) string {
+	if canvas.ColumnKey == nil || (*canvas.ColumnKey != models.CanvasColumnKeyBacklog && *canvas.ColumnKey != models.CanvasColumnKeyImplement) {
+		return ""
+	}
+	for _, mode := range []string{"manual", "automatic"} {
+		if taskAutomationEntryID(version, mode) != "" {
+			return mode
+		}
+	}
+	return ""
+}
+
+// StartTaskChatCustomAutomation explicitly starts the selected automation after
+// placement. It does not consume the automatic start for a column entry.
+func StartTaskChatCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, canvas *models.Canvas, order *models.FactoryWorkOrder) (*models.CanvasEvent, error) {
+	version, err := models.FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
+	if err != nil {
+		return nil, err
+	}
+	mode := taskChatCustomAutomationMode(canvas, version)
+	if mode == "" {
+		return nil, grpcerrors.FailedPrecondition(nil, "This automation does not start from the task chat.")
+	}
+	if *canvas.ColumnKey == models.CanvasColumnKeyBacklog {
+		return startBacklogCustomAutomation(tx, factoryModel, canvas, order, mode, false)
+	}
+	return startTaskColumnCustomAutomation(tx, factoryModel, canvas, order, mode, false, checkChatImplementColumn)
+}
+
+func checkChatImplementColumn(tx *gorm.DB, order *models.FactoryWorkOrder, column string) (string, error) {
+	dispatch, err := order.LatestLineDispatch(tx)
+	if err != nil {
+		return "", err
+	}
+	if order.State != models.FactoryWorkOrderStateOpen {
+		return "", errors.New("task is not in Implement")
+	}
+	if dispatch.CurrentStageKey == column {
+		return "", nil
+	}
+	for _, stage := range dispatch.StagesValue() {
+		if stage.Key == dispatch.CurrentStageKey && stage.Kind == models.FactoryLineStagePhase && stage.StepIndex != nil && *stage.StepIndex == 0 {
+			return "", nil
+		}
+	}
+	return "", errors.New("task is not in Implement")
+}
+
 // EmitAutomaticTaskColumnCustomAutomations starts every automatic automation on one column.
 // A task that is not in the column returns no events.
 func EmitAutomaticTaskColumnCustomAutomations(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, column string) ([]models.CanvasEvent, error) {
@@ -137,32 +198,12 @@ func EmitAutomaticTaskColumnCustomAutomations(tx *gorm.DB, factoryModel *models.
 	if column != models.CanvasColumnKeyImplement && column != models.CanvasColumnKeyDone {
 		return nil, nil
 	}
-	canvases, err := factoryModel.ListCanvases(tx)
-	if err != nil {
-		return nil, err
-	}
-	live := make([]models.Canvas, 0, len(canvases))
-	ids := make([]uuid.UUID, 0, len(canvases))
-	for i := range canvases {
-		if canvases[i].LiveVersionID == nil || canvases[i].ColumnKey == nil || *canvases[i].ColumnKey != column {
-			continue
-		}
-		live = append(live, canvases[i])
-		ids = append(ids, canvases[i].ID)
-	}
-	if len(live) == 0 {
-		return nil, nil
-	}
-	specs, err := models.FindLiveCanvasSpecsByCanvasIDs(tx, ids)
+	live, err := ListColumnCustomAutomations(tx, factoryModel, column, "automatic")
 	if err != nil {
 		return nil, err
 	}
 	emitted := []models.CanvasEvent{}
 	for i := range live {
-		spec, ok := specs[live[i].ID]
-		if !ok || models.FactoryAppTemplateID(spec.Nodes) != models.FactoryAppTemplateCustomAutomationID || !customAutomationSpecIsAutomatic(spec.Nodes) {
-			continue
-		}
 		event, err := StartTaskColumnCustomAutomation(tx, factoryModel, &live[i], order, true)
 		if err != nil {
 			if code, _, ok := grpcerrors.HandlerStatus(err); ok && code == codes.FailedPrecondition {
@@ -188,6 +229,27 @@ func EmitColumnLeaveCustomAutomations(tx *gorm.DB, factoryModel *models.Factory,
 	if factoryModel == nil || order == nil || dedupKey == "" || !columnLeaveAllowed(column) {
 		return nil, nil
 	}
+	live, err := ListColumnCustomAutomations(tx, factoryModel, column, "leave")
+	if err != nil {
+		return nil, err
+	}
+	emitted := []models.CanvasEvent{}
+	for i := range live {
+		event, err := startColumnLeaveCustomAutomation(tx, factoryModel, &live[i], order, dedupKey)
+		if err != nil {
+			log.WithError(err).Warnf("failed to start %s leave automation %s for work order %s", column, live[i].ID, order.ID)
+			continue
+		}
+		if event != nil {
+			emitted = append(emitted, *event)
+		}
+	}
+	return emitted, nil
+}
+
+// ListColumnCustomAutomations returns the live custom automations of a column
+// that start when a task enters it ("automatic") or leaves it ("leave").
+func ListColumnCustomAutomations(tx *gorm.DB, factoryModel *models.Factory, column, mode string) ([]models.Canvas, error) {
 	canvases, err := factoryModel.ListCanvases(tx)
 	if err != nil {
 		return nil, err
@@ -208,22 +270,16 @@ func EmitColumnLeaveCustomAutomations(tx *gorm.DB, factoryModel *models.Factory,
 	if err != nil {
 		return nil, err
 	}
-	emitted := []models.CanvasEvent{}
-	for i := range live {
-		spec, ok := specs[live[i].ID]
-		if !ok || models.FactoryAppTemplateID(spec.Nodes) != models.FactoryAppTemplateCustomAutomationID || !customAutomationSpecHasMode(spec.Nodes, "leave") {
-			continue
+	return slices.DeleteFunc(live, func(canvas models.Canvas) bool {
+		spec, ok := specs[canvas.ID]
+		if !ok || models.FactoryAppTemplateID(spec.Nodes) != models.FactoryAppTemplateCustomAutomationID {
+			return true
 		}
-		event, err := startColumnLeaveCustomAutomation(tx, factoryModel, &live[i], order, dedupKey)
-		if err != nil {
-			log.WithError(err).Warnf("failed to start %s leave automation %s for work order %s", column, live[i].ID, order.ID)
-			continue
+		if mode == "automatic" {
+			return !customAutomationSpecIsAutomatic(spec.Nodes)
 		}
-		if event != nil {
-			emitted = append(emitted, *event)
-		}
-	}
-	return emitted, nil
+		return !customAutomationSpecHasMode(spec.Nodes, mode)
+	}), nil
 }
 
 func columnLeaveAllowed(column string) bool {
@@ -306,15 +362,22 @@ func taskAutomationEntry(db *gorm.DB, canvas *models.Canvas, mode string) (*mode
 	if err != nil {
 		return nil, err
 	}
+	if id := taskAutomationEntryID(version, mode); id != "" {
+		return models.FindCanvasNode(db, canvas.ID, id)
+	}
+	return nil, grpcerrors.FailedPrecondition(errors.New("matching task trigger is missing"), "The automation has no matching task trigger.")
+}
+
+func taskAutomationEntryID(version *models.CanvasVersion, mode string) string {
 	for _, node := range version.Nodes {
 		if node.Type != models.NodeTypeTrigger || node.ComponentName() != factory.OnWorkOrderTriggerName || !customAutomationSpecHasMode([]models.Node{node}, mode) {
 			continue
 		}
 		if models.CanvasTriggerReachesAgentRunner(version.Nodes, version.Edges, node.ID) {
-			return models.FindCanvasNode(db, canvas.ID, node.ID)
+			return node.ID
 		}
 	}
-	return nil, grpcerrors.FailedPrecondition(errors.New("matching task trigger is missing"), "The automation has no matching task trigger.")
+	return ""
 }
 
 func taskColumnDedupKey(tx *gorm.DB, order *models.FactoryWorkOrder, column string) (string, error) {

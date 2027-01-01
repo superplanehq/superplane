@@ -14,10 +14,10 @@ const MODULES = [
   require("./modules/checks"),
   require("./modules/review"),
   require("./modules/artifacts"),
-  require("./modules/plan"),
   require("./modules/evidence"),
   require("./modules/merge"),
   require("./modules/pull_requests"),
+  require("./modules/task_chat"),
 ];
 
 function allTools(modules = MODULES) {

@@ -16,6 +16,7 @@ type CursorSubscriptionContext struct {
 	lease             models.FactoryCursorRunLease
 	planningSessionID uuid.UUID
 	readOnlyPlanning  bool
+	finitePlanning    bool
 }
 
 func (c *CursorSubscriptionContext) Reserve(tx *gorm.DB, taskID uuid.UUID, runnerVersion string, authorization json.RawMessage) error {
@@ -25,7 +26,7 @@ func (c *CursorSubscriptionContext) Reserve(tx *gorm.DB, taskID uuid.UUID, runne
 		return models.ErrCursorRunIneligible
 	}
 	if len(authorization) > 0 {
-		if c.readOnlyPlanning {
+		if c.readOnlyPlanning && !c.finitePlanning {
 			return models.ErrCursorRunIneligible
 		}
 		var scope runner.RunnerScope
@@ -43,6 +44,9 @@ func (c *CursorSubscriptionContext) matchesScope(scope runner.RunnerScope) bool 
 	if c.planningSessionID != uuid.Nil {
 		return scope.Flow == runner.RunnerFlowPlanning && scope.PlanningSessionID == c.planningSessionID &&
 			scope.WorkOrderID == uuid.Nil && c.lease.WorkOrderID != uuid.Nil
+	}
+	if c.finitePlanning && scope.Flow != runner.RunnerFlowTask {
+		return false
 	}
 	switch scope.Flow {
 	case runner.RunnerFlowSchedule:
@@ -74,6 +78,12 @@ func PrepareCursorSubscription(tx *gorm.DB, ctx *core.ExecutionContext, executio
 		if err != nil {
 			return err
 		}
+		if subscription.readOnlyPlanning {
+			subscription.finitePlanning, err = models.IsTaskPlanningRun(tx, lease.WorkOrderID, execution.RunID)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	configuration := maps.Clone(execution.Configuration.Data())
 	configuration["model"] = lease.Model
@@ -85,6 +95,7 @@ func PrepareCursorSubscription(tx *gorm.DB, ctx *core.ExecutionContext, executio
 	}
 	ctx.Configuration = configuration
 	ctx.RunnerPlanningReadOnly = subscription.readOnlyPlanning
+	ctx.RunnerFinitePlanning = subscription.finitePlanning
 	tasks.cursor = subscription
 	ctx.RunnerTasks = tasks
 	return nil
