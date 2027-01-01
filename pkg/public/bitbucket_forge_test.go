@@ -7,9 +7,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,11 +19,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/bitbucketapp"
 	"github.com/superplanehq/superplane/pkg/config"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
 	"gorm.io/datatypes"
 )
 
@@ -33,8 +38,6 @@ func TestHandleBitbucketForgeEventRoutesOnlyTheInstalledRepository(t *testing.T)
 			key, err := rsa.GenerateKey(rand.Reader, 2048)
 			require.NoError(t, err)
 			useForgeTestApp(t, key)
-			r.Registry.Triggers["bitbucket.onPullRequest"] = &bitbucket.OnPullRequest{}
-			r.Registry.Triggers["bitbucket.onPullRequestComment"] = &bitbucket.OnPullRequestComment{}
 			triggerName, webhookEvent, forgeEvent := "bitbucket.onPullRequest", "pullrequest:fulfilled", "avi:bitbucket:fulfilled:pullrequest"
 			if commentEvent {
 				triggerName, webhookEvent, forgeEvent = "bitbucket.onPullRequestComment", "pullrequest:comment_created", "avi:bitbucket:created:pullrequest-comment"
@@ -43,6 +46,31 @@ func TestHandleBitbucketForgeEventRoutesOnlyTheInstalledRepository(t *testing.T)
 			installationID := uuid.NewString()
 			workspaceID := uuid.NewString()
 			repositoryID := uuid.NewString()
+			authorID := uuid.NewString()
+			const commentPath = "/2.0/repositories/acme/widgets/pullrequests/2/comments/7"
+			const permissionPath = "/2.0/workspaces/acme/permissions/repositories/widgets"
+			if commentEvent {
+				bitbucketapp.SetSystemTokenSource(func(string) (string, time.Time, error) { return "token", time.Now().Add(time.Hour), nil })
+				t.Cleanup(func() { bitbucketapp.SetSystemTokenSource(nil) })
+				commentBody := fmt.Sprintf(`{"id":7,"content":{"raw":"@superplaneagent fix conflicts"},"user":{"uuid":%q}}`, authorID)
+				httpContext := &testcontexts.HTTPContext{ResponsesByPath: map[string][]*http.Response{
+					commentPath: {
+						forgeTestResponse(http.StatusOK, commentBody),
+						forgeTestResponse(http.StatusOK, commentBody),
+						forgeTestResponse(http.StatusOK, commentBody),
+					},
+					permissionPath: {
+						forgeTestResponse(http.StatusOK, fmt.Sprintf(`{"values":[{"permission":"write","user":{"uuid":%q},"repository":{"uuid":%q}}]}`, authorID, repositoryID)),
+						forgeTestResponse(http.StatusOK, `{"values":[]}`),
+						forgeTestResponse(http.StatusForbidden, `provider details`),
+					},
+					"/2.0/workspaces/acme/permissions": {forgeTestResponse(http.StatusOK, `{"values":[]}`)},
+				}}
+				r.Registry.Integrations["bitbucket"] = &forgeTestIntegration{comment: forgeTestTrigger{
+					Trigger: &bitbucket.OnPullRequestComment{},
+					HTTP:    httpContext,
+				}}
+			}
 
 			createSubscription := func(installation, repository string) *models.Canvas {
 				integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, "bitbucket", uuid.NewString(), nil)
@@ -77,7 +105,7 @@ func TestHandleBitbucketForgeEventRoutesOnlyTheInstalledRepository(t *testing.T)
 				body, err := json.Marshal(map[string]any{
 					"eventType":     forgeEvent,
 					"selfGenerated": selfGenerated,
-					"comment":       map[string]any{"id": 7, "content": map[string]any{"raw": "@superplaneagent fix conflicts"}, "user": map[string]any{"nickname": "ada"}},
+					"comment":       map[string]any{"id": 7},
 					"timestamp":     timestamp,
 					"workspace":     map[string]any{"uuid": "{" + workspace + "}"},
 					"repository":    map[string]any{"uuid": "{" + repositoryID + "}"},
@@ -109,6 +137,12 @@ func TestHandleBitbucketForgeEventRoutesOnlyTheInstalledRepository(t *testing.T)
 				comment := data["comment"].(map[string]any)
 				assert.Equal(t, "@superplaneagent fix conflicts", comment["body"])
 				assert.Equal(t, "https://bitbucket.org/acme/widgets/pull-requests/2#comment-7", comment["html_url"])
+				require.Equal(t, http.StatusNoContent, post(token, workspaceID).Code)
+				support.VerifyCanvasEventsCount(t, matched.ID, 1)
+				response := post(token, workspaceID)
+				require.Equal(t, http.StatusInternalServerError, response.Code)
+				assert.NotContains(t, response.Body.String(), "provider details")
+				support.VerifyCanvasEventsCount(t, matched.ID, 1)
 				selfGenerated = true
 				require.Equal(t, http.StatusNoContent, post(token, workspaceID).Code)
 				support.VerifyCanvasEventsCount(t, matched.ID, 1)
@@ -130,6 +164,29 @@ func TestHandleBitbucketForgeEventRoutesOnlyTheInstalledRepository(t *testing.T)
 			support.VerifyCanvasEventsCount(t, matched.ID, 1)
 		})
 	}
+}
+
+type forgeTestTrigger struct {
+	core.Trigger
+	HTTP core.HTTPContext
+}
+
+type forgeTestIntegration struct {
+	bitbucket.Bitbucket
+	comment core.Trigger
+}
+
+func (i forgeTestIntegration) Triggers() []core.Trigger {
+	return []core.Trigger{i.comment}
+}
+
+func (t forgeTestTrigger) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
+	ctx.HTTP = t.HTTP
+	return t.Trigger.HandleWebhook(ctx)
+}
+
+func forgeTestResponse(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
 }
 
 func TestHandleBitbucketForgeBuildEventValidation(t *testing.T) {
