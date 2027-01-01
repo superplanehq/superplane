@@ -1235,12 +1235,19 @@ func TestRunnerArtifactHTTPReplacesVideoAndPosterTogether(t *testing.T) {
 	assert.Equal(t, secondPoster, result.Poster.FileID)
 	assertFileState(secondPoster, models.FileStateReady)
 
-	independent := post("clip:poster", "independent.png", "image/png", png, map[string]string{"X-SuperPlane-Artifact-Base-Version": "2"})
+	// An earlier runner stored the poster without a link from the video.
+	require.NoError(t, db.Exec(`UPDATE factory_work_order_artifacts SET data = data - 'posterFileId' WHERE work_order_id = ? AND key LIKE '%clip'`, order.ID).Error)
+	relinkedPoster := stage()
+	relinked := video(relinkedPoster, "2")
+	require.Equal(t, http.StatusOK, relinked.Code, relinked.Body.String())
+	assertFileState(relinkedPoster, models.FileStateReady)
+
+	independent := post("clip:poster", "independent.png", "image/png", png, map[string]string{"X-SuperPlane-Artifact-Base-Version": "3"})
 	require.Equal(t, http.StatusOK, independent.Code, independent.Body.String())
 	var independentPoster runnerArtifactResponse
 	require.NoError(t, json.Unmarshal(independent.Body.Bytes(), &independentPoster))
 	thirdPoster := stage()
-	collision := video(thirdPoster, "2")
+	collision := video(thirdPoster, "3")
 	require.Equal(t, http.StatusConflict, collision.Code, collision.Body.String())
 	assertFileState(independentPoster.FileID, models.FileStateReady)
 	assertFileState(thirdPoster, models.FileStatePending)

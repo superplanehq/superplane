@@ -351,7 +351,7 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		}
 		if posterID != uuid.Nil {
 			var err error
-			posterResponse, replacedPosterID, err = attachStagedVideoPoster(tx, attribution, scope.CanvasRunID, posterID, storedKey+":poster", title+" poster", artifactFileID(found, "posterFileId"))
+			posterResponse, replacedPosterID, err = attachStagedVideoPoster(tx, attribution, scope.CanvasRunID, posterID, storedKey+":poster", title+" poster", found)
 			if err != nil {
 				return err
 			}
@@ -440,7 +440,7 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 	}
 }
 
-func attachStagedVideoPoster(tx *gorm.DB, target *runnerArtifactContext, runID, posterID uuid.UUID, key, title string, ownedPosterID uuid.UUID) (*runnerArtifactResponse, uuid.UUID, error) {
+func attachStagedVideoPoster(tx *gorm.DB, target *runnerArtifactContext, runID, posterID uuid.UUID, key, title string, video *models.FactoryWorkOrderArtifact) (*runnerArtifactResponse, uuid.UUID, error) {
 	poster, err := models.FindFile(tx, posterID)
 	if errors.Is(err, models.ErrFileNotFound) {
 		return nil, uuid.Nil, models.ErrFileInvalid
@@ -460,7 +460,7 @@ func attachStagedVideoPoster(tx *gorm.DB, target *runnerArtifactContext, runID, 
 	previous := uuid.Nil
 	if err == nil {
 		previous = artifactStoredFileID(existing)
-		if existing.Type != models.FactoryWorkOrderArtifactTypeFile || previous == uuid.Nil || previous != ownedPosterID {
+		if previous == uuid.Nil || !ownsVideoPoster(video, existing) {
 			return nil, uuid.Nil, models.ErrFactoryWorkOrderArtifactKeyAlreadyExists
 		}
 	}
@@ -485,6 +485,22 @@ func attachStagedVideoPoster(tx *gorm.DB, target *runnerArtifactContext, runID, 
 		URL: publicURL, PublicURL: publicURL, FileID: poster.ID.String(),
 		Filename: poster.Filename, ContentType: poster.ContentType, SizeBytes: poster.SizeBytes, Title: title,
 	}, previous, nil
+}
+
+// ownsVideoPoster reports whether a video update can replace the artifact at
+// its poster key. A video from an earlier runner, or from an update without a
+// poster, has no poster link. Its poster is then the image at that key.
+func ownsVideoPoster(video, existing *models.FactoryWorkOrderArtifact) bool {
+	if video == nil || existing.Type != models.FactoryWorkOrderArtifactTypeFile {
+		return false
+	}
+	if linked := artifactFileID(video, "posterFileId"); linked != uuid.Nil {
+		return linked == artifactStoredFileID(existing)
+	}
+	var data struct {
+		ContentType string `json:"contentType"`
+	}
+	return json.Unmarshal(existing.Data, &data) == nil && strings.HasPrefix(data.ContentType, "image/")
 }
 
 type runnerArtifactLinkRequest struct {
