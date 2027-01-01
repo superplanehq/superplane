@@ -110,6 +110,8 @@ describe("Workspace Metrics", () => {
       client.interceptors.response.use(report);
       vi.useFakeTimers();
       try {
+        // Keep the default report range stable while the polling clock advances.
+        vi.setSystemTime(new Date(`${date}T12:00:00Z`));
         render(<FactoriesHarness mode="app" pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`} />);
         for (let minute = 0; minute < 12; minute++) {
           await act(async () => vi.advanceTimersByTimeAsync(60_000));
