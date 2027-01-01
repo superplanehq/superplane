@@ -199,18 +199,21 @@ func (c *Client) CreatePullRequestComment(repository string, id int64, content s
 	return c.CreatePullRequestCommentWithParent(repository, id, content, "")
 }
 
-func (c *Client) GetPullRequestComment(repository string, pullRequestID, commentID int64) (map[string]any, error) {
+func (c *Client) GetPullRequestComment(ctx context.Context, repository string, pullRequestID, commentID int64) (map[string]any, error) {
 	path, err := repositoryPath(repository)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid event repository name")
 	}
 	if pullRequestID <= 0 || commentID <= 0 {
 		return nil, fmt.Errorf("pull request and comment IDs must be positive")
 	}
 	var comment map[string]any
 	endpoint := fmt.Sprintf("%s/repositories/%s/pullrequests/%d/comments/%d", baseURL, path, pullRequestID, commentID)
-	if err := c.doJSON(http.MethodGet, endpoint, nil, http.StatusOK, &comment); err != nil {
+	if err := c.getCommentJSON(ctx, endpoint, &comment); err != nil {
 		return nil, err
+	}
+	if comment == nil {
+		return nil, fmt.Errorf("missing comment in Bitbucket response")
 	}
 	return comment, nil
 }

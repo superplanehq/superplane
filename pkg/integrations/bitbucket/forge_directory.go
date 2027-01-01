@@ -69,16 +69,31 @@ func UseDirectory(directory Directory) func() {
 }
 
 type permissionPage struct {
+	permissionPageInfo
 	Values []permissionRecord `json:"values"`
-	Next   string             `json:"next"`
 }
 
 type permissionRecord struct {
-	Permission string `json:"permission"`
+	Permission string         `json:"permission"`
+	User       permissionUser `json:"user"`
 	Repository struct {
 		UUID     string `json:"uuid"`
 		FullName string `json:"full_name"`
 	} `json:"repository"`
+}
+
+type permissionUser struct {
+	UUID string `json:"uuid"`
+}
+
+type permissionPageInfo struct {
+	Next string `json:"next"`
+	Size *int   `json:"size"`
+}
+
+// One account has at most one effective permission on the requested resource.
+func (p permissionPageInfo) completeForAccount(count int) bool {
+	return p.Next == "" && count <= 1 && (p.Size == nil || *p.Size == count)
 }
 
 // pushPermissions are the Bitbucket effective permissions that allow a push.
@@ -86,6 +101,10 @@ type permissionRecord struct {
 var pushPermissions = map[string]struct{}{
 	"write": {},
 	"admin": {},
+}
+
+func workspaceRoleGrantsPush(role string) bool {
+	return strings.EqualFold(role, "owner") || strings.EqualFold(role, "admin")
 }
 
 type repositoryPage struct {
@@ -199,7 +218,7 @@ func (d Directory) visibleWorkspace(ctx context.Context, token, workspaceRef, ac
 	if err != nil {
 		return VisibleCatalog{}, err
 	}
-	owner := strings.EqualFold(role, "owner") || strings.EqualFold(role, "admin")
+	owner := workspaceRoleGrantsPush(role)
 	slug := roleSlug
 	if slug == "" {
 		slug = workspaceSlugFromGrants(grants, workspaceRef)
@@ -241,13 +260,15 @@ func (d Directory) visibleWorkspace(ctx context.Context, token, workspaceRef, ac
 }
 
 type workspaceMembership struct {
-	Permission string `json:"permission"`
+	Permission string         `json:"permission"`
+	User       permissionUser `json:"user"`
 	Workspace  struct {
 		Slug string `json:"slug"`
 	} `json:"workspace"`
 }
 
 type workspaceMembershipPage struct {
+	permissionPageInfo
 	Values []workspaceMembership `json:"values"`
 }
 
@@ -270,6 +291,109 @@ func (d Directory) workspaceRole(ctx context.Context, token, workspaceRef, accou
 	}
 	membership := page.Values[0]
 	return strings.TrimSpace(membership.Permission), strings.TrimSpace(membership.Workspace.Slug), nil
+}
+
+// canAuthorPush checks effective grants for one author and repository.
+// Workspace ownership can grant access without a repository permission record.
+func (c *Client) canAuthorPush(ctx context.Context, repository Repository, authorID string) (bool, error) {
+	account, err := NormalizeAccountID(authorID)
+	if err != nil {
+		return false, fmt.Errorf("missing or invalid comment author UUID")
+	}
+	repoID, err := NormalizeAccountID(repository.UUID)
+	if err != nil {
+		return false, fmt.Errorf("missing or invalid event repository UUID")
+	}
+	workspace, slug, ok := strings.Cut(strings.TrimSpace(repository.FullName), "/")
+	if !ok || workspace == "" || slug == "" || strings.Contains(slug, "/") {
+		return false, fmt.Errorf("missing or invalid event repository name")
+	}
+	directory := Directory{}
+	endpoint, err := directory.accountPermissionsURL(workspace, account, "/repositories/"+url.PathEscape(slug), "10")
+	if err != nil {
+		return false, err
+	}
+	var grants permissionPage
+	if err := c.getCommentJSON(ctx, endpoint, &grants); err != nil {
+		return false, fmt.Errorf("read repository permission: %w", err)
+	}
+	if grants.Values == nil || !grants.completeForAccount(len(grants.Values)) {
+		return false, fmt.Errorf("incomplete or ambiguous repository permission result")
+	}
+	if len(grants.Values) == 1 {
+		grant := grants.Values[0]
+		grantedRepo, _ := NormalizeAccountID(grant.Repository.UUID)
+		grantedUser, _ := NormalizeAccountID(grant.User.UUID)
+		if grantedRepo != repoID || grantedUser != account {
+			return false, fmt.Errorf("repository permission does not match the event repository and author")
+		}
+		permission := strings.ToLower(strings.TrimSpace(grant.Permission))
+		if _, ok := pushPermissions[permission]; ok {
+			return true, nil
+		}
+		if permission != "read" {
+			return false, fmt.Errorf("unknown repository permission")
+		}
+	}
+	return c.authorHasWorkspaceRole(ctx, workspace, account)
+}
+
+func (c *Client) authorHasWorkspaceRole(ctx context.Context, workspace, account string) (bool, error) {
+	endpoint, err := (Directory{}).workspacePermissionsURL(workspace, account)
+	if err != nil {
+		return false, err
+	}
+	var memberships workspaceMembershipPage
+	if err := c.getCommentJSON(ctx, endpoint, &memberships); err != nil {
+		return false, fmt.Errorf("read workspace role: %w", err)
+	}
+	if memberships.Values == nil || !memberships.completeForAccount(len(memberships.Values)) {
+		return false, fmt.Errorf("incomplete or ambiguous workspace role result")
+	}
+	if len(memberships.Values) == 0 {
+		return false, nil
+	}
+	membership := memberships.Values[0]
+	member, _ := NormalizeAccountID(membership.User.UUID)
+	if member != account || !strings.EqualFold(membership.Workspace.Slug, workspace) {
+		return false, fmt.Errorf("workspace role does not match the event workspace and author")
+	}
+	role := strings.ToLower(strings.TrimSpace(membership.Permission))
+	if workspaceRoleGrantsPush(role) {
+		return true, nil
+	}
+	switch role {
+	case "member", "collaborator", "create-project":
+		return false, nil
+	default:
+		return false, fmt.Errorf("unknown workspace role")
+	}
+}
+
+// getCommentJSON returns only safe error details for webhook delivery logs.
+func (c *Client) getCommentJSON(ctx context.Context, endpoint string, dest any) error {
+	if c.HTTP == nil || strings.TrimSpace(c.Token) == "" || (c.AuthType == AuthTypeAPIToken && strings.TrimSpace(c.Email) == "") {
+		return fmt.Errorf("Bitbucket connection credentials are not available")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("cannot create Bitbucket request")
+	}
+	c.setAuthHeaders(request)
+	status, err := readDirectoryJSON(c.HTTP, request, dest)
+	if status != 0 && status != http.StatusOK {
+		return fmt.Errorf("Bitbucket returned HTTP %d", status)
+	}
+	if err != nil {
+		if status == http.StatusOK {
+			return fmt.Errorf("cannot read Bitbucket response")
+		}
+		return fmt.Errorf("Bitbucket request failed")
+	}
+	return nil
 }
 
 // listPushGrants returns repositories, by uuid, where the account has an
@@ -354,8 +478,12 @@ func (d Directory) getJSON(ctx context.Context, token, rawURL string, dest any) 
 		return 0, err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	return readDirectoryJSON(d.HTTP, request, dest)
+}
+
+func readDirectoryJSON(client httpDoer, request *http.Request, dest any) (int, error) {
 	request.Header.Set("Accept", "application/json")
-	response, err := d.HTTP.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return 0, fmt.Errorf("call bitbucket: %w", err)
 	}
@@ -380,21 +508,14 @@ func (d Directory) getJSON(ctx context.Context, token, rawURL string, dest any) 
 
 // workspacePermissionsURL filters workspace roles to one account.
 func (d Directory) workspacePermissionsURL(workspaceRef, accountUUID string) (string, error) {
-	account, err := NormalizeAccountID(accountUUID)
-	if err != nil {
-		return "", err
-	}
-	workspace, err := workspacePath(workspaceRef)
-	if err != nil {
-		return "", err
-	}
-	query := url.Values{}
-	query.Set("q", fmt.Sprintf(`user.uuid="{%s}"`, account))
-	query.Set("pagelen", "10")
-	return fmt.Sprintf("%s/workspaces/%s/permissions?%s", strings.TrimRight(d.base(), "/"), workspace, query.Encode()), nil
+	return d.accountPermissionsURL(workspaceRef, accountUUID, "", "10")
 }
 
 func (d Directory) permissionsURL(workspaceRef, accountUUID string) (string, error) {
+	return d.accountPermissionsURL(workspaceRef, accountUUID, "/repositories", "100")
+}
+
+func (d Directory) accountPermissionsURL(workspaceRef, accountUUID, suffix, pageSize string) (string, error) {
 	account, err := NormalizeAccountID(accountUUID)
 	if err != nil {
 		return "", err
@@ -405,8 +526,8 @@ func (d Directory) permissionsURL(workspaceRef, accountUUID string) (string, err
 	}
 	query := url.Values{}
 	query.Set("q", fmt.Sprintf(`user.uuid="{%s}"`, account))
-	query.Set("pagelen", "100")
-	return fmt.Sprintf("%s/workspaces/%s/permissions/repositories?%s", strings.TrimRight(d.base(), "/"), workspace, query.Encode()), nil
+	query.Set("pagelen", pageSize)
+	return fmt.Sprintf("%s/workspaces/%s/permissions%s?%s", strings.TrimRight(d.base(), "/"), workspace, suffix, query.Encode()), nil
 }
 
 func (d Directory) repositoryURL(workspace string) (string, error) {
