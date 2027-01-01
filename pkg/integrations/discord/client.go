@@ -34,9 +34,10 @@ func createFormFile(w *multipart.Writer, field, filename, contentType string) (i
 
 type Client struct {
 	BotToken string
+	http     core.HTTPContext
 }
 
-func NewClient(ctx core.IntegrationContext) (*Client, error) {
+func NewClient(httpCtx core.HTTPContext, ctx core.IntegrationContext) (*Client, error) {
 	botToken, err := ctx.GetConfig("botToken")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get bot token: %w", err)
@@ -47,8 +48,13 @@ func NewClient(ctx core.IntegrationContext) (*Client, error) {
 		return nil, fmt.Errorf("bot token is required")
 	}
 
+	if httpCtx == nil {
+		return nil, fmt.Errorf("missing HTTP context")
+	}
+
 	return &Client{
 		BotToken: token,
+		http:     httpCtx,
 	}, nil
 }
 
@@ -274,7 +280,7 @@ func (c *Client) CreateMessageWithFiles(channelID string, req CreateMessageReque
 	httpReq.Header.Set("Authorization", fmt.Sprintf("Bot %s", c.BotToken))
 	httpReq.Header.Set("Content-Type", writer.FormDataContentType())
 
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := c.http.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
@@ -355,7 +361,7 @@ func (c *Client) doRequest(method, endpoint string, body io.Reader) ([]byte, err
 	req.Header.Set("Authorization", fmt.Sprintf("Bot %s", c.BotToken))
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
