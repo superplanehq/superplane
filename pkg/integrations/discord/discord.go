@@ -90,14 +90,14 @@ func (d *Discord) Sync(ctx core.SyncContext) error {
 		return fmt.Errorf("botToken is required")
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
 		return err
 	}
 
 	botUser, err := client.GetCurrentUser()
 	if err != nil {
-		return fmt.Errorf("failed to verify bot token: %v", err)
+		return fmt.Errorf("failed to verify bot token: %w", err)
 	}
 
 	ctx.Integration.SetMetadata(Metadata{
@@ -122,7 +122,7 @@ func (d *Discord) ListResources(resourceType string, ctx core.ListResourcesConte
 		return []core.IntegrationResource{}, nil
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
 		if ctx.Logger != nil {
 			ctx.Logger.Errorf("Discord: failed to create client: %v", err)

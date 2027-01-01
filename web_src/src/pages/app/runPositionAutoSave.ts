@@ -94,7 +94,7 @@ export async function runPositionAutoSave({
 
     const updatedWorkflow = mergePendingPositionUpdates(latestWorkflow, positionUpdates);
 
-    const savingVersionID = activeCanvasVersionIdRef.current || activeCanvasVersionId || undefined;
+    const savingVersionID = activeCanvasVersionIdRef.current || activeCanvasVersionId;
     if (!savingVersionID || canvasContentVersionIdRef.current !== savingVersionID) {
       return;
     }

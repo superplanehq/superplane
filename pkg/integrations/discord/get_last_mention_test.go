@@ -11,6 +11,7 @@ import (
 )
 
 func Test__GetLastMention__Setup(t *testing.T) {
+	blockDefaultTransport(t)
 	component := &GetLastMention{}
 
 	t.Run("invalid configuration -> error", func(t *testing.T) {
@@ -44,13 +45,14 @@ func Test__GetLastMention__Setup(t *testing.T) {
 	})
 
 	t.Run("valid channel -> stores metadata", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			assert.Equal(t, "/api/v10/channels/123", req.URL.Path)
 			return jsonResponse(http.StatusOK, `{"id":"123","name":"general","type":0}`), nil
 		})
 
 		metadata := &contexts.MetadataContext{}
 		err := component.Setup(core.SetupContext{
+			HTTP: httpContext,
 			Integration: &contexts.IntegrationContext{
 				Configuration: map[string]any{"botToken": "test-token"},
 			},
@@ -67,13 +69,14 @@ func Test__GetLastMention__Setup(t *testing.T) {
 	})
 
 	t.Run("since expression does not fail setup", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			assert.Equal(t, "/api/v10/channels/123", req.URL.Path)
 			return jsonResponse(http.StatusOK, `{"id":"123","name":"general","type":0}`), nil
 		})
 
 		metadata := &contexts.MetadataContext{}
 		err := component.Setup(core.SetupContext{
+			HTTP: httpContext,
 			Integration: &contexts.IntegrationContext{
 				Configuration: map[string]any{"botToken": "test-token"},
 			},
@@ -88,13 +91,14 @@ func Test__GetLastMention__Setup(t *testing.T) {
 	})
 
 	t.Run("go timestamp since does not fail setup", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			assert.Equal(t, "/api/v10/channels/123", req.URL.Path)
 			return jsonResponse(http.StatusOK, `{"id":"123","name":"general","type":0}`), nil
 		})
 
 		metadata := &contexts.MetadataContext{}
 		err := component.Setup(core.SetupContext{
+			HTTP: httpContext,
 			Integration: &contexts.IntegrationContext{
 				Configuration: map[string]any{"botToken": "test-token"},
 			},
@@ -110,10 +114,11 @@ func Test__GetLastMention__Setup(t *testing.T) {
 }
 
 func Test__GetLastMention__Execute(t *testing.T) {
+	blockDefaultTransport(t)
 	component := &GetLastMention{}
 
 	t.Run("returns latest mention", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			assert.Equal(t, "/api/v10/channels/123/messages", req.URL.Path)
 			return jsonResponse(http.StatusOK, `[
 				{
@@ -137,6 +142,7 @@ func Test__GetLastMention__Execute(t *testing.T) {
 
 		execState := &contexts.ExecutionStateContext{KVs: map[string]string{}}
 		err := component.Execute(core.ExecutionContext{
+			HTTP: httpContext,
 			Integration: &contexts.IntegrationContext{
 				Configuration: map[string]any{"botToken": "test-token"},
 				Metadata: Metadata{
@@ -162,7 +168,7 @@ func Test__GetLastMention__Execute(t *testing.T) {
 	})
 
 	t.Run("no mention found -> emits notFound channel", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			return jsonResponse(http.StatusOK, `[
 				{
 					"id": "3",
@@ -177,6 +183,7 @@ func Test__GetLastMention__Execute(t *testing.T) {
 
 		execState := &contexts.ExecutionStateContext{KVs: map[string]string{}}
 		err := component.Execute(core.ExecutionContext{
+			HTTP: httpContext,
 			Integration: &contexts.IntegrationContext{
 				Configuration: map[string]any{"botToken": "test-token"},
 				Metadata: Metadata{
@@ -200,7 +207,7 @@ func Test__GetLastMention__Execute(t *testing.T) {
 	})
 
 	t.Run("since filters out older mention", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			return jsonResponse(http.StatusOK, `[
 				{
 					"id": "2",
@@ -215,6 +222,7 @@ func Test__GetLastMention__Execute(t *testing.T) {
 
 		execState := &contexts.ExecutionStateContext{KVs: map[string]string{}}
 		err := component.Execute(core.ExecutionContext{
+			HTTP: httpContext,
 			Integration: &contexts.IntegrationContext{
 				Configuration: map[string]any{"botToken": "test-token"},
 				Metadata: Metadata{
@@ -239,7 +247,7 @@ func Test__GetLastMention__Execute(t *testing.T) {
 	})
 
 	t.Run("go timestamp since filters out older mention", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			return jsonResponse(http.StatusOK, `[
 				{
 					"id": "2",
@@ -254,6 +262,7 @@ func Test__GetLastMention__Execute(t *testing.T) {
 
 		execState := &contexts.ExecutionStateContext{KVs: map[string]string{}}
 		err := component.Execute(core.ExecutionContext{
+			HTTP: httpContext,
 			Integration: &contexts.IntegrationContext{
 				Configuration: map[string]any{"botToken": "test-token"},
 				Metadata: Metadata{

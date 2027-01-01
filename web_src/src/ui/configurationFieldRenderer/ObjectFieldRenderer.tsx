@@ -10,6 +10,16 @@ import { SimpleTooltip } from "../componentSidebar/SimpleTooltip";
 import { useMonacoExpressionAutocomplete } from "./useMonacoExpressionAutocomplete";
 import { parseDefaultValues } from "../../lib/components";
 
+function serializeValueForEditor(input: unknown): string {
+  if (typeof input === "string") {
+    return input;
+  }
+  if (input === undefined || input === null) {
+    return "";
+  }
+  return JSON.stringify(input, null, 2);
+}
+
 export const ObjectFieldRenderer: React.FC<FieldRendererProps> = ({
   field,
   value,
@@ -25,15 +35,6 @@ export const ObjectFieldRenderer: React.FC<FieldRendererProps> = ({
   const [jsonError, setJsonError] = React.useState<string | null>(null);
   const persistedObject = persistedValue?.value as Record<string, unknown> | undefined;
   const hasInitialized = React.useRef(false);
-  const serializeValueForEditor = React.useCallback((input: unknown) => {
-    if (typeof input === "string") {
-      return input;
-    }
-    if (input === undefined || input === null) {
-      return "";
-    }
-    return JSON.stringify(input, null, 2);
-  }, []);
   const coerceDefaultValue = React.useCallback((input: unknown) => {
     if (typeof input !== "string") {
       return input;
@@ -90,7 +91,7 @@ export const ObjectFieldRenderer: React.FC<FieldRendererProps> = ({
       setEditorValue(serializeValueForEditor(defaultValue));
       setJsonError(null);
     }
-  }, [readOnly, value, field.defaultValue, onChange, coerceDefaultValue, serializeValueForEditor]);
+  }, [readOnly, value, field.defaultValue, onChange, coerceDefaultValue]);
 
   React.useEffect(() => {
     if (readOnly) return;

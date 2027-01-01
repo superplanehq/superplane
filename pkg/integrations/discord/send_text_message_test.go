@@ -20,6 +20,7 @@ import (
 )
 
 func Test__SendTextMessage__Setup(t *testing.T) {
+	blockDefaultTransport(t)
 	component := &SendTextMessage{}
 
 	t.Run("invalid configuration -> error", func(t *testing.T) {
@@ -96,7 +97,7 @@ func Test__SendTextMessage__Setup(t *testing.T) {
 	})
 
 	t.Run("unresolved expression file URL is allowed", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			return jsonResponse(http.StatusOK, `{"id":"123456789","name":"general","type":0}`), nil
 		})
 
@@ -104,6 +105,7 @@ func Test__SendTextMessage__Setup(t *testing.T) {
 			Integration: &contexts.IntegrationContext{
 				Configuration: map[string]any{"botToken": "test-token"},
 			},
+			HTTP:          httpContext,
 			Metadata:      &contexts.MetadataContext{},
 			Configuration: map[string]any{"channel": "123456789", "files": []any{map[string]any{"source": "url", "url": "{{ nodes.download.outputs.url }}"}}},
 		})
@@ -128,7 +130,7 @@ func Test__SendTextMessage__Setup(t *testing.T) {
 	})
 
 	t.Run("valid content -> validates channel and stores metadata", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			assert.Contains(t, req.URL.String(), "/channels/123456789")
 			return jsonResponse(http.StatusOK, `{
 				"id": "123456789",
@@ -143,6 +145,7 @@ func Test__SendTextMessage__Setup(t *testing.T) {
 			Integration: &contexts.IntegrationContext{
 				Configuration: map[string]any{"botToken": "test-token"},
 			},
+			HTTP:     httpContext,
 			Metadata: metadata,
 			Configuration: map[string]any{
 				"channel": "123456789",
@@ -159,7 +162,7 @@ func Test__SendTextMessage__Setup(t *testing.T) {
 	})
 
 	t.Run("valid embed -> stores metadata", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			return jsonResponse(http.StatusOK, `{
 				"id": "123456789",
 				"name": "general",
@@ -173,6 +176,7 @@ func Test__SendTextMessage__Setup(t *testing.T) {
 			Integration: &contexts.IntegrationContext{
 				Configuration: map[string]any{"botToken": "test-token"},
 			},
+			HTTP:     httpContext,
 			Metadata: metadata,
 			Configuration: map[string]any{
 				"channel":          "123456789",
@@ -189,13 +193,15 @@ func Test__SendTextMessage__Setup(t *testing.T) {
 }
 
 func Test__SendTextMessage__Execute(t *testing.T) {
+	blockDefaultTransport(t)
 	component := &SendTextMessage{}
 
 	t.Run("valid configuration -> sends message and emits", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
-			assert.Contains(t, req.URL.String(), "/channels/123456789/messages")
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
+			assert.Equal(t, "https://discord.com/api/v10/channels/123456789/messages", req.URL.String())
 			assert.Equal(t, http.MethodPost, req.Method)
 			assert.Equal(t, "Bot test-bot-token", req.Header.Get("Authorization"))
+			assert.Equal(t, "application/json", req.Header.Get("Content-Type"))
 
 			body, err := io.ReadAll(req.Body)
 			require.NoError(t, err)
@@ -222,6 +228,7 @@ func Test__SendTextMessage__Execute(t *testing.T) {
 		err := component.Execute(core.ExecutionContext{
 			Integration:    integrationCtx,
 			ExecutionState: execState,
+			HTTP:           httpContext,
 			Configuration: map[string]any{
 				"channel": "123456789",
 				"content": "Hello, Discord!",
@@ -240,20 +247,19 @@ func Test__SendTextMessage__Execute(t *testing.T) {
 	})
 
 	t.Run("message with file URL -> fetches and uploads as attachment", func(t *testing.T) {
-		// The artifact link is fetched through the workflow HTTP context (SSRF
-		// policy applies); only the Discord upload uses the bot transport.
-		httpContext := &contexts.HTTPContext{
-			Responses: []*http.Response{
-				{
+		const artifactURL = "https://artifacts.example.com/agents/abc/artifacts/screenshot.png?sig=xyz"
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.String() == artifactURL {
+				assert.Equal(t, http.MethodGet, req.Method)
+				assert.Empty(t, req.Header.Get("Authorization"))
+				return &http.Response{
 					StatusCode: http.StatusOK,
 					Body:       io.NopCloser(strings.NewReader("png-bytes")),
-				},
-			},
-		}
+				}, nil
+			}
 
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
-			// Multipart message upload to Discord.
-			assert.Contains(t, req.URL.String(), "/channels/123456789/messages")
+			require.Equal(t, "https://discord.com/api/v10/channels/123456789/messages", req.URL.String())
+			assert.Equal(t, http.MethodPost, req.Method)
 			assert.Equal(t, "Bot test-bot-token", req.Header.Get("Authorization"))
 			mediaType, params, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
 			require.NoError(t, err)
@@ -269,7 +275,14 @@ func Test__SendTextMessage__Execute(t *testing.T) {
 			assert.Equal(t, "Here is the artifact", payload.Content)
 
 			require.Len(t, form.File["files[0]"], 1)
-			assert.Equal(t, "screenshot.png", form.File["files[0]"][0].Filename)
+			attachment := form.File["files[0]"][0]
+			assert.Equal(t, "screenshot.png", attachment.Filename)
+			file, err := attachment.Open()
+			require.NoError(t, err)
+			defer file.Close()
+			content, err := io.ReadAll(file)
+			require.NoError(t, err)
+			assert.Equal(t, "png-bytes", string(content))
 
 			return jsonResponse(http.StatusOK, `{
 				"id": "1234567890",
@@ -293,14 +306,17 @@ func Test__SendTextMessage__Execute(t *testing.T) {
 			Configuration: map[string]any{
 				"channel": "123456789",
 				"content": "Here is the artifact",
-				"files":   []any{map[string]any{"source": "url", "url": "https://artifacts.example.com/agents/abc/artifacts/screenshot.png?sig=xyz"}},
+				"files":   []any{map[string]any{"source": "url", "url": artifactURL}},
 			},
 		})
 
 		require.NoError(t, err)
+		assert.Equal(t, core.DefaultOutputChannel.Name, execState.Channel)
 		assert.Equal(t, "discord.message.sent", execState.Type)
-		require.Len(t, httpContext.Requests, 1)
-		assert.Equal(t, "artifacts.example.com", httpContext.Requests[0].URL.Host)
+		require.Len(t, execState.Payloads, 1)
+		payload := execState.Payloads[0].(map[string]any)
+		data := payload["data"].(map[string]any)
+		assert.Equal(t, "1234567890", data["id"])
 	})
 
 	t.Run("file fetch failure -> error", func(t *testing.T) {
@@ -351,7 +367,7 @@ func Test__SendTextMessage__Execute(t *testing.T) {
 	})
 
 	t.Run("message with embed -> sends correctly", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			body, err := io.ReadAll(req.Body)
 			require.NoError(t, err)
 
@@ -381,6 +397,7 @@ func Test__SendTextMessage__Execute(t *testing.T) {
 		err := component.Execute(core.ExecutionContext{
 			Integration:    integrationCtx,
 			ExecutionState: execState,
+			HTTP:           httpContext,
 			Configuration: map[string]any{
 				"channel":          "123456789",
 				"content":          "Hello!",
@@ -394,7 +411,7 @@ func Test__SendTextMessage__Execute(t *testing.T) {
 	})
 
 	t.Run("API failure -> error", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			return jsonResponse(http.StatusForbidden, `{"message": "Missing Access"}`), nil
 		})
 
@@ -406,6 +423,7 @@ func Test__SendTextMessage__Execute(t *testing.T) {
 		err := component.Execute(core.ExecutionContext{
 			Integration:    integrationCtx,
 			ExecutionState: execState,
+			HTTP:           httpContext,
 			Configuration: map[string]any{
 				"channel": "123456789",
 				"content": "Hello",
@@ -431,6 +449,46 @@ func Test__SendTextMessage__Execute(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "channel is required")
 	})
+}
+
+func Test__SendTextMessage__Execute__BlockedDiscordHost(t *testing.T) {
+	blockDefaultTransport(t)
+	denial := core.NetworkDenial("access to discord.com is not allowed")
+
+	for _, tc := range []struct {
+		name  string
+		files []any
+	}{
+		{name: "JSON"},
+		{name: "multipart", files: []any{map[string]any{"source": "content", "content": "attachment"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := &contexts.HTTPContext{}
+			httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Hostname() == "discord.com" {
+					return nil, denial
+				}
+				return transport.Do(req)
+			})
+			execState := &contexts.ExecutionStateContext{}
+			err := (&SendTextMessage{}).Execute(core.ExecutionContext{
+				HTTP: httpContext,
+				Integration: &contexts.IntegrationContext{
+					Configuration: map[string]any{"botToken": "test-bot-token"},
+				},
+				ExecutionState: execState,
+				Configuration: map[string]any{
+					"channel": "123456789",
+					"content": "Hello, Discord!",
+					"files":   tc.files,
+				},
+			})
+
+			assert.ErrorIs(t, err, denial)
+			assert.Empty(t, transport.Requests)
+			assert.Empty(t, execState.Payloads)
+		})
+	}
 }
 
 func Test__SendTextMessage__InlineImageIsRenderable(t *testing.T) {

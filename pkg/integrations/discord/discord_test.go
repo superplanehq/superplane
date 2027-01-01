@@ -12,6 +12,7 @@ import (
 )
 
 func Test__Discord__Sync(t *testing.T) {
+	blockDefaultTransport(t)
 	d := &Discord{}
 
 	t.Run("missing bot token -> error", func(t *testing.T) {
@@ -45,7 +46,7 @@ func Test__Discord__Sync(t *testing.T) {
 	})
 
 	t.Run("valid bot token -> verifies and sets ready", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			assert.Equal(t, "https://discord.com/api/v10/users/@me", req.URL.String())
 			assert.Equal(t, http.MethodGet, req.Method)
 			assert.Equal(t, "Bot test-bot-token", req.Header.Get("Authorization"))
@@ -67,6 +68,7 @@ func Test__Discord__Sync(t *testing.T) {
 		err := d.Sync(core.SyncContext{
 			Configuration: map[string]any{"botToken": botToken},
 			Integration:   integrationCtx,
+			HTTP:          httpContext,
 		})
 
 		require.NoError(t, err)
@@ -79,7 +81,7 @@ func Test__Discord__Sync(t *testing.T) {
 	})
 
 	t.Run("bot token verification fails -> error", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			return jsonResponse(http.StatusUnauthorized, `{"message": "401: Unauthorized"}`), nil
 		})
 
@@ -93,6 +95,7 @@ func Test__Discord__Sync(t *testing.T) {
 		err := d.Sync(core.SyncContext{
 			Configuration: map[string]any{"botToken": botToken},
 			Integration:   integrationCtx,
+			HTTP:          httpContext,
 		})
 
 		require.Error(t, err)
@@ -101,10 +104,11 @@ func Test__Discord__Sync(t *testing.T) {
 }
 
 func Test__Discord__ListResources(t *testing.T) {
+	blockDefaultTransport(t)
 	d := &Discord{}
 
 	t.Run("lists channels from guilds", func(t *testing.T) {
-		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
+		httpContext := httpContextFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Path == "/api/v10/users/@me/guilds" {
 				return jsonResponse(http.StatusOK, `[
 					{"id": "guild1", "name": "Test Server"}
@@ -128,6 +132,7 @@ func Test__Discord__ListResources(t *testing.T) {
 		resources, err := d.ListResources("channel", core.ListResourcesContext{
 			Integration: integrationCtx,
 			Logger:      logrus.NewEntry(logrus.New()),
+			HTTP:        httpContext,
 		})
 
 		require.NoError(t, err)
