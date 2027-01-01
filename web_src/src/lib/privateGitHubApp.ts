@@ -2,7 +2,11 @@ import type { OrganizationsCreateIntegrationResponse, OrganizationsIntegration }
 
 import { followBrowserAction } from "@/lib/browserAction";
 import { rememberIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
-import { integrationSetupPath, legacySettingsIntegrationsPath } from "@/lib/integrationSettingsPaths";
+import {
+  integrationDetailPath,
+  integrationSetupPath,
+  legacySettingsIntegrationsPath,
+} from "@/lib/integrationSettingsPaths";
 import { createWithGeneratedName } from "@/ui/IntegrationCreateDialog/generatedName";
 
 export const PRIVATE_GITHUB_APP_CONFIG = { privateApp: true } as const;
@@ -90,6 +94,16 @@ export async function connectPrivateGitHubApp(args: {
   });
 
   rememberIntegrationSetupReturn(args.organizationId, args.returnTo);
+  const integrationId = result.integration?.metadata?.id;
+  if (result.integration?.status?.githubAppSetupRestartNeeded && integrationId) {
+    args.goTo(
+      integrationDetailPath(
+        args.integrationsBasePath ?? legacySettingsIntegrationsPath(args.organizationId),
+        integrationId,
+      ),
+    );
+    return true;
+  }
   return openCreatedPrivateGitHubApp({
     organizationId: args.organizationId,
     integrationsBasePath: args.integrationsBasePath,

@@ -13,11 +13,11 @@ interface IntegrationDetailsRouteProps {
 
 export function IntegrationDetailsRoute({ organizationId }: IntegrationDetailsRouteProps) {
   const { integrationId } = useParams<{ integrationId: string }>();
-  const { data: integration, isLoading, error } = useIntegration(organizationId, integrationId || "");
+  const { data: integration, isLoading, refetch } = useIntegration(organizationId, integrationId || "");
   const integrationsHref = useIntegrationsBasePath(organizationId);
 
   useReportPageReady(!isLoading, {
-    failed: !!(error || !integration),
+    failed: !integration,
   });
 
   if (isLoading) {
@@ -40,7 +40,7 @@ export function IntegrationDetailsRoute({ organizationId }: IntegrationDetailsRo
     );
   }
 
-  if (error || !integration) {
+  if (!integration) {
     return (
       <div className="pt-6">
         <div className="flex items-center gap-4 mb-6">
@@ -64,5 +64,12 @@ export function IntegrationDetailsRoute({ organizationId }: IntegrationDetailsRo
     return <CapabilityBasedIntegrationDetails organizationId={organizationId} integration={integration} />;
   }
 
-  return <LegacyIntegrationDetails organizationId={organizationId} integration={integration} />;
+  return (
+    <LegacyIntegrationDetails
+      key={integrationId}
+      organizationId={organizationId}
+      integration={integration}
+      refreshIntegration={async () => (await refetch({ throwOnError: true })).data}
+    />
+  );
 }

@@ -7,7 +7,9 @@ import { LoadingButton } from "@/components/ui/loading-button";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { usePermissions } from "@/contexts/usePermissions";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useGitHubAppFormCheck } from "@/hooks/useGitHubAppFormCheck";
 import { useAvailableIntegrations, useDeleteIntegration, useUpdateIntegration } from "@/hooks/useIntegrations";
+import { followBrowserAction } from "@/lib/browserAction";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 import { cn } from "@/lib/utils";
@@ -33,7 +35,10 @@ import {
 interface LegacyIntegrationDetailsProps {
   organizationId: string;
   integration: OrganizationsIntegration;
+  refreshIntegration: RefreshIntegration;
 }
+
+type RefreshIntegration = () => Promise<OrganizationsIntegration | null | undefined>;
 
 type LegacyIntegrationTab = "configuration" | "usage";
 
@@ -75,7 +80,11 @@ function useLegacyIntegrationName(metadataName: string | undefined, providerName
   return { integrationName, savedIntegrationName, setIntegrationName, setSavedIntegrationName };
 }
 
-export function LegacyIntegrationDetails({ organizationId, integration }: LegacyIntegrationDetailsProps) {
+export function LegacyIntegrationDetails({
+  organizationId,
+  integration,
+  refreshIntegration,
+}: LegacyIntegrationDetailsProps) {
   const navigate = useNavigate();
   const integrationsHref = useIntegrationsBasePath(organizationId);
   const { canAct, isLoading: permissionsLoading } = usePermissions();
@@ -165,9 +174,14 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
           </Alert>
         ) : null}
 
-        {browserAction ? (
-          <IntegrationInstructions browserAction={browserAction} providerName={providerName} tone="settings" />
-        ) : null}
+        <LegacySetupInstructions
+          organizationId={organizationId}
+          integrationId={integrationId}
+          providerName={providerName}
+          status={integration.status}
+          canUpdate={canUpdateIntegrations}
+          refreshIntegration={refreshIntegration}
+        />
 
         {instructions && instructions !== browserAction?.description?.trim() ? (
           <IntegrationInstructions description={instructions} tone="settings" />
@@ -319,5 +333,75 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
         onClose={() => setShowDeleteConfirm(false)}
       />
     </div>
+  );
+}
+
+function LegacySetupInstructions({
+  organizationId,
+  integrationId,
+  providerName,
+  status,
+  canUpdate,
+  refreshIntegration,
+}: {
+  organizationId: string;
+  integrationId: string;
+  providerName: string;
+  status: OrganizationsIntegration["status"];
+  canUpdate: boolean;
+  refreshIntegration: RefreshIntegration;
+}) {
+  const restart = useUpdateIntegration(organizationId, integrationId);
+  const [expiredForm, setExpiredForm] = useState<string>();
+  const { checkForm, checkingForm } = useGitHubAppFormCheck(refreshIntegration);
+  const browserAction = status?.browserAction;
+  const expiresAt = browserAction?.expiresAt;
+
+  useEffect(() => {
+    if (!expiresAt) return;
+    const timer = window.setTimeout(() => setExpiredForm(expiresAt), Date.parse(expiresAt) - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [expiresAt]);
+
+  const openGitHubCreationForm = async () => {
+    const action = await checkForm();
+    if (action) followBrowserAction(action, providerName);
+  };
+
+  if (status?.githubAppSetupRestartNeeded || (expiresAt && expiresAt === expiredForm)) {
+    return (
+      <section className="space-y-3 rounded-lg border border-border bg-card p-4 text-sm text-card-foreground">
+        <p>
+          This GitHub App setup cannot continue.
+          {canUpdate ? " Restart setup to get a new form." : null}
+        </p>
+        {canUpdate ? (
+          <LoadingButton
+            type="button"
+            disabled={checkingForm}
+            loading={restart.isPending}
+            loadingText="Restarting setup..."
+            onClick={() => restart.mutate({ restartGithubAppSetup: true })}
+          >
+            Restart GitHub App setup
+          </LoadingButton>
+        ) : null}
+        {restart.isError ? (
+          <p role="alert" className="text-destructive">
+            {getApiErrorMessage(restart.error, "SuperPlane could not restart GitHub App setup. Try again.")}
+          </p>
+        ) : null}
+      </section>
+    );
+  }
+
+  return (
+    <IntegrationInstructions
+      browserAction={browserAction}
+      providerName={providerName}
+      tone="settings"
+      onFollowAction={expiresAt ? openGitHubCreationForm : undefined}
+      actionDisabled={checkingForm || restart.isPending}
+    />
   );
 }
