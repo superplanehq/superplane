@@ -3,6 +3,7 @@
  */
 
 import type { ConfigurationField } from "../api-client";
+import { isSavedNodeValue } from "./saved-node-values";
 import { THINKING_LEVEL_KEY } from "./thinkingLevel";
 
 // Use six-field positions: second, minute, hour, day, month, day of week.
@@ -199,19 +200,15 @@ export function isFieldRequired(field: ConfigurationField, allValues: Record<str
  * Validates a single field value for form submission (includes type-specific validation)
  */
 export function validateFieldForSubmission(field: ConfigurationField, value: unknown): string[] {
-  if (isSavedNodeValue(value)) return [];
-  const errors: string[] = [];
+  if (isSavedNodeValue(value) || value == null || value === "") return [];
 
-  // Add type-specific validation for form submission
-  if (field.type === "cron" && value != null && value !== "") {
+  if (field.type === "cron") {
     const cronError = validateCronExpression(String(value));
-    if (cronError) {
-      errors.push(cronError);
-    }
+    return cronError ? [cronError] : [];
   }
 
-  // Add min/max validation for number fields
-  if (field.type === "number" && value != null && value !== "") {
+  const errors: string[] = [];
+  if (field.type === "number") {
     const numValue = Number(value);
     if (!isNaN(numValue) && field.typeOptions?.number) {
       const { min, max } = field.typeOptions.number;
@@ -300,4 +297,3 @@ function parseTimezoneDefault(defaultValue: string): string {
   }
   return defaultValue;
 }
-import { isSavedNodeValue } from "./saved-node-values";
