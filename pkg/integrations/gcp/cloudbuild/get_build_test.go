@@ -32,7 +32,14 @@ func TestGetBuildExecuteUsesGlobalEndpointForPlainBuildID(t *testing.T) {
 				"https://cloudbuild.googleapis.com/v1/projects/demo-project/builds/build-123",
 				fullURL,
 			)
-			return []byte(`{"id":"build-123","status":"SUCCESS"}`), nil
+			build := buildRecordWithPrivateValues("SUCCESS")
+			build["name"] = "projects/demo-project/locations/global/builds/build-123"
+			build["projectId"] = "demo-project"
+			build["logUrl"] = "https://console.cloud.google.com/cloud-build/builds/build-123"
+			build["createTime"] = "2026-01-02T10:00:00Z"
+			build["startTime"] = "2026-01-02T10:01:00Z"
+			build["finishTime"] = "2026-01-02T10:02:00Z"
+			return encodeBuildTestJSON(t, build), nil
 		},
 	}
 
@@ -53,6 +60,16 @@ func TestGetBuildExecuteUsesGlobalEndpointForPlainBuildID(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, executionState.Passed)
 	assert.Equal(t, getBuildOutputChannel, executionState.Channel)
+	assertBuildEvent(t, executionState, `{
+		"id":"build-123",
+		"status":"SUCCESS",
+		"name":"projects/demo-project/locations/global/builds/build-123",
+		"projectId":"demo-project",
+		"logUrl":"https://console.cloud.google.com/cloud-build/builds/build-123",
+		"createTime":"2026-01-02T10:00:00Z",
+		"startTime":"2026-01-02T10:01:00Z",
+		"finishTime":"2026-01-02T10:02:00Z"
+	}`)
 }
 
 func TestGetBuildExecuteUsesFullResourceName(t *testing.T) {

@@ -48,7 +48,7 @@ func (c *RunTrigger) Documentation() string {
 
 ## Output
 
-The terminal Build resource, including ` + "`id`" + `, ` + "`status`" + `, ` + "`logUrl`" + `, ` + "`createTime`" + `, ` + "`finishTime`" + `, and more.
+` + buildSummaryDocumentation + `
 
 ## Output Channels
 
