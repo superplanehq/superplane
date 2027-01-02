@@ -198,3 +198,47 @@ func Test__UpdateApp__HandleHook(t *testing.T) {
 		assert.Contains(t, err.Error(), "unknown hook: unknown")
 	})
 }
+
+func Test__UpdateApp__Execute(t *testing.T) {
+	t.Run("renaming an app preserves existing environment values in the update request", func(t *testing.T) {
+		httpContext := &contexts.HTTPContext{
+			Responses: []*http.Response{
+				{
+					StatusCode: http.StatusOK,
+					Body: io.NopCloser(strings.NewReader(`{
+						"app": {"id": "app-001", "spec": {
+							"name": "my-app",
+							"services": [{"name": "web", "envs": [
+								{"key": "SERVICE_VAR", "value": "dummy-env-value", "type": "GENERAL"}
+							]}]
+						}}
+					}`)),
+				},
+				{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"app": {"id": "app-001", "spec": {"name": "renamed-app"}}}`)),
+				},
+			},
+		}
+
+		err := (&UpdateApp{}).Execute(core.ExecutionContext{
+			Configuration:  map[string]any{"app": "app-001", "name": "renamed-app"},
+			HTTP:           httpContext,
+			Integration:    &contexts.IntegrationContext{Configuration: map[string]any{"apiToken": "test-token"}},
+			ExecutionState: &contexts.ExecutionStateContext{},
+		})
+		require.NoError(t, err)
+		require.Len(t, httpContext.Requests, 2)
+		request := httpContext.Requests[1]
+		require.Equal(t, http.MethodPut, request.Method)
+		require.Equal(t, "/v2/apps/app-001", request.URL.Path)
+		body, err := io.ReadAll(request.Body)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"spec": {
+			"name": "renamed-app",
+			"services": [{"name": "web", "envs": [
+				{"key": "SERVICE_VAR", "value": "dummy-env-value", "type": "GENERAL"}
+			]}]
+		}}`, string(body))
+	})
+}
