@@ -88,7 +88,7 @@ func (c *CreateBuild) Documentation() string {
 
 ## Output
 
-The terminal Build resource, including ` + "`id`" + `, ` + "`status`" + `, ` + "`logUrl`" + `, ` + "`createTime`" + `, ` + "`finishTime`" + `, and more.
+` + buildSummaryDocumentation + `
 
 ## Output Channels
 
@@ -847,13 +847,13 @@ func normalizeGitRepositoryURL(value string) string {
 }
 
 func storeCreateBuildMetadata(metadataCtx core.MetadataWriter, build map[string]any, projectID string) error {
-	buildCopy := copyBuildMetadata(build)
+	summary := buildSummary(build)
 
-	if readBuildString(buildCopy, "projectId") == "" && projectID != "" {
-		buildCopy["projectId"] = projectID
+	if readBuildString(summary, "projectId") == "" && projectID != "" {
+		summary["projectId"] = projectID
 	}
 
-	return metadataCtx.Set(CreateBuildExecutionMetadata{Build: buildCopy})
+	return metadataCtx.Set(CreateBuildExecutionMetadata{Build: summary})
 }
 
 func copyBuildMetadata(build map[string]any) map[string]any {
@@ -892,12 +892,13 @@ func isTerminalBuildStatus(status string) bool {
 }
 
 func completeCreateBuildExecution(executionState core.ExecutionStateContext, build map[string]any) error {
+	summary := buildSummary(build)
 	status := strings.ToUpper(readBuildString(build, "status"))
 	if status == "SUCCESS" {
-		return executionState.Emit(createBuildPassedOutputChannel, createBuildPayloadType, []any{build})
+		return executionState.Emit(createBuildPassedOutputChannel, createBuildPayloadType, []any{summary})
 	}
 
-	return executionState.Emit(createBuildFailedOutputChannel, createBuildPayloadType, []any{build})
+	return executionState.Emit(createBuildFailedOutputChannel, createBuildPayloadType, []any{summary})
 }
 
 func (c *CreateBuild) poll(ctx core.ActionHookContext) error {

@@ -282,21 +282,23 @@ func Test_OnBuildComplete_OnIntegrationMessage(t *testing.T) {
 
 	t.Run("combined status and trigger ID filter both must match", func(t *testing.T) {
 		events := &testcontexts.EventContext{}
+		build := buildRecordWithPrivateValues("SUCCESS")
+		build["buildTriggerId"] = "trigger-abc"
+		build["logUrl"] = map[string]any{"unexpected": "dummy-invalid-log-value"}
 		err := trigger.OnIntegrationMessage(core.IntegrationMessageContext{
 			Configuration: map[string]any{
 				"statuses":  []string{"SUCCESS"},
 				"triggerId": "trigger-abc",
 			},
-			Message: map[string]any{
-				"id":             "build-123",
-				"status":         "SUCCESS",
-				"buildTriggerId": "trigger-abc",
-			},
-			Logger: logger,
-			Events: events,
+			Message: build,
+			Logger:  logger,
+			Events:  events,
 		})
 		require.NoError(t, err)
 		require.Equal(t, 1, events.Count())
+		assert.Equal(t, "gcp.cloudbuild.build", events.Payloads[0].Type)
+		assert.JSONEq(t, `{"id":"build-123","status":"SUCCESS","buildTriggerId":"trigger-abc"}`,
+			string(encodeBuildTestJSON(t, events.Payloads[0].Data)))
 	})
 
 	t.Run("combined filter: status matches but trigger ID does not skips event", func(t *testing.T) {

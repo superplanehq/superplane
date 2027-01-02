@@ -65,7 +65,7 @@ func (t *OnBuildComplete) Documentation() string {
 
 ## Event Data
 
-Each event contains the full Cloud Build resource, including ` + "`id`" + `, ` + "`status`" + ` (SUCCESS, FAILURE, INTERNAL_ERROR, TIMEOUT, CANCELLED, EXPIRED), ` + "`buildTriggerId`" + `, ` + "`logUrl`" + `, ` + "`createTime`" + `, ` + "`finishTime`" + `, and more.`
+` + buildSummaryDocumentation
 }
 
 func (t *OnBuildComplete) Icon() string {
@@ -193,7 +193,11 @@ func (t *OnBuildComplete) OnIntegrationMessage(ctx core.IntegrationMessageContex
 		return nil
 	}
 
-	return ctx.Events.Emit(EmittedEventType, ctx.Message)
+	record, ok := ctx.Message.(map[string]any)
+	if !ok {
+		return fmt.Errorf("build message must be an object")
+	}
+	return ctx.Events.Emit(EmittedEventType, buildSummary(record))
 }
 
 func (t *OnBuildComplete) Cleanup(ctx core.TriggerContext) error {

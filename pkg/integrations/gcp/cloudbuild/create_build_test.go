@@ -319,13 +319,7 @@ func TestCreateBuildPollSuccess(t *testing.T) {
 		projectID: "demo-project",
 		getURL: func(_ context.Context, fullURL string) ([]byte, error) {
 			assert.Equal(t, "https://cloudbuild.googleapis.com/v1/projects/demo-project/builds/build-123", fullURL)
-			return []byte(`{
-				"id": "build-123",
-				"name": "projects/demo-project/locations/global/builds/build-123",
-				"projectId": "demo-project",
-				"status": "SUCCESS",
-				"logUrl": "https://console.cloud.google.com/cloud-build/builds/build-123"
-			}`), nil
+			return encodeBuildTestJSON(t, buildRecordWithPrivateValues("SUCCESS")), nil
 		},
 	}
 
@@ -354,7 +348,9 @@ func TestCreateBuildPollSuccess(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, executionStateCtx.Passed)
 	assert.Equal(t, createBuildPassedOutputChannel, executionStateCtx.Channel)
-	assert.Equal(t, createBuildPayloadType, executionStateCtx.Type)
+	assertBuildEvent(t, executionStateCtx, `{"id":"build-123","status":"SUCCESS"}`)
+	assert.JSONEq(t, `{"build":{"id":"build-123","status":"SUCCESS","projectId":"demo-project"}}`,
+		string(encodeBuildTestJSON(t, metadataCtx.Get())))
 }
 
 func TestCreateBuildPollFailureEmitsFailedChannel(t *testing.T) {
@@ -407,12 +403,7 @@ func TestCreateBuildOnIntegrationMessageEmitsFailedChannel(t *testing.T) {
 	executionStateCtx := &testcontexts.ExecutionStateContext{KVs: map[string]string{}}
 
 	err := component.OnIntegrationMessage(core.IntegrationMessageContext{
-		Message: map[string]any{
-			"id":        "build-123",
-			"projectId": "demo-project",
-			"status":    "FAILURE",
-			"logUrl":    "https://console.cloud.google.com/cloud-build/builds/build-123",
-		},
+		Message: buildRecordWithPrivateValues("FAILURE"),
 		FindExecutionByKV: func(key string, value string) (*core.ExecutionContext, error) {
 			assert.Equal(t, createBuildExecutionKV, key)
 			assert.Equal(t, "build-123", value)
@@ -426,11 +417,9 @@ func TestCreateBuildOnIntegrationMessageEmitsFailedChannel(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, executionStateCtx.Passed)
 	assert.Equal(t, createBuildFailedOutputChannel, executionStateCtx.Channel)
-	assert.Equal(t, createBuildPayloadType, executionStateCtx.Type)
-
-	metadata := CreateBuildExecutionMetadata{}
-	require.NoError(t, mapstructure.Decode(executionMetadataCtx.Get(), &metadata))
-	assert.Equal(t, "FAILURE", metadata.Build["status"])
+	assertBuildEvent(t, executionStateCtx, `{"id":"build-123","status":"FAILURE"}`)
+	assert.JSONEq(t, `{"build":{"id":"build-123","status":"FAILURE"}}`,
+		string(encodeBuildTestJSON(t, executionMetadataCtx.Get())))
 }
 
 func TestCreateBuildCancelPostsCancelRequest(t *testing.T) {
@@ -495,14 +484,10 @@ func TestCreateBuildCancelUsesRegionalEndpointWhenBuildIsRegional(t *testing.T) 
 		return client, nil
 	})
 
-	metadataCtx := &testcontexts.MetadataContext{Metadata: CreateBuildExecutionMetadata{
-		Build: map[string]any{
-			"id":        "build-123",
-			"name":      "projects/demo-project/locations/us-central1/builds/build-123",
-			"projectId": "demo-project",
-			"status":    "WORKING",
-		},
-	}}
+	build := buildRecordWithPrivateValues("WORKING")
+	build["name"] = "projects/demo-project/locations/us-central1/builds/build-123"
+	build["projectId"] = "demo-project"
+	metadataCtx := &testcontexts.MetadataContext{Metadata: CreateBuildExecutionMetadata{Build: build}}
 
 	err := component.Cancel(core.ExecutionContext{
 		Metadata:    metadataCtx,
@@ -511,9 +496,10 @@ func TestCreateBuildCancelUsesRegionalEndpointWhenBuildIsRegional(t *testing.T) 
 
 	require.NoError(t, err)
 
-	metadata := CreateBuildExecutionMetadata{}
-	require.NoError(t, mapstructure.Decode(metadataCtx.Get(), &metadata))
-	assert.Equal(t, "CANCELLED", metadata.Build["status"])
+	assert.JSONEq(t, `{"build":{
+		"id":"build-123", "status":"CANCELLED", "projectId":"demo-project",
+		"name":"projects/demo-project/locations/us-central1/builds/build-123"
+	}}`, string(encodeBuildTestJSON(t, metadataCtx.Get())))
 }
 
 func TestCreateBuildCancelFullGlobalResourceNameIgnoresProjectOverride(t *testing.T) {

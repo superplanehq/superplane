@@ -230,7 +230,7 @@ The On Build Complete trigger starts a workflow execution when a GCP Cloud Build
 
 ### Event Data
 
-Each event contains the full Cloud Build resource, including `id`, `status` (SUCCESS, FAILURE, INTERNAL_ERROR, TIMEOUT, CANCELLED, EXPIRED), `buildTriggerId`, `logUrl`, `createTime`, `finishTime`, and more.
+The build summary contains only these fields when Cloud Build returns them as strings: `id`, `name`, `projectId`, `status`, `buildTriggerId`, `logUrl`, `createTime`, `startTime`, and `finishTime`. The summary omits build steps, build options, and substitutions.
 
 ### Example Data
 
@@ -529,7 +529,7 @@ Creates and starts a Google Cloud Build build, then waits for the build to reach
 
 ### Output
 
-The terminal Build resource, including `id`, `status`, `logUrl`, `createTime`, `finishTime`, and more.
+The build summary contains only these fields when Cloud Build returns them as strings: `id`, `name`, `projectId`, `status`, `buildTriggerId`, `logUrl`, `createTime`, `startTime`, and `finishTime`. The summary omits build steps, build options, and substitutions.
 
 ### Output Channels
 
@@ -574,7 +574,7 @@ Retrieves the details of a specific Google Cloud Build build.
 
 ### Output
 
-The full Build resource, including `id`, `status` (SUCCESS, FAILURE, WORKING, QUEUED, etc.), `logUrl`, `steps`, `images`, `createTime`, `finishTime`, and more.
+The build summary contains only these fields when Cloud Build returns them as strings: `id`, `name`, `projectId`, `status`, `buildTriggerId`, `logUrl`, `createTime`, `startTime`, and `finishTime`. The summary omits build steps, build options, and substitutions.
 
 ### Example Output
 
@@ -609,7 +609,7 @@ Runs an existing Cloud Build trigger and waits for the resulting build to reach 
 
 ### Output
 
-The terminal Build resource, including `id`, `status`, `logUrl`, `createTime`, `finishTime`, and more.
+The build summary contains only these fields when Cloud Build returns them as strings: `id`, `name`, `projectId`, `status`, `buildTriggerId`, `logUrl`, `createTime`, `startTime`, and `finishTime`. The summary omits build steps, build options, and substitutions.
 
 ### Output Channels
 

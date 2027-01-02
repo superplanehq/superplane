@@ -46,7 +46,7 @@ func (c *GetBuild) Documentation() string {
 
 ## Output
 
-The full Build resource, including ` + "`id`" + `, ` + "`status`" + ` (SUCCESS, FAILURE, WORKING, QUEUED, etc.), ` + "`logUrl`" + `, ` + "`steps`" + `, ` + "`images`" + `, ` + "`createTime`" + `, ` + "`finishTime`" + `, and more.`
+` + buildSummaryDocumentation
 }
 
 func (c *GetBuild) Icon() string  { return "gcp" }
@@ -127,7 +127,7 @@ func (c *GetBuild) Execute(ctx core.ExecutionContext) error {
 		return ctx.ExecutionState.Fail("error", fmt.Sprintf("failed to parse response: %v", err))
 	}
 
-	return ctx.ExecutionState.Emit(getBuildOutputChannel, getBuildPayloadType, []any{result})
+	return ctx.ExecutionState.Emit(getBuildOutputChannel, getBuildPayloadType, []any{buildSummary(result)})
 }
 
 func (c *GetBuild) HandleWebhook(_ core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
