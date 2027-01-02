@@ -61,13 +61,18 @@ async function applyPostCommitCacheUpdates({
   canvasId,
   previousVersionId,
   committedVersionId,
+  committedVersion,
 }: {
   queryClient: QueryClient;
-  organizationId: string;
-  canvasId: string;
+  organizationId?: string;
+  canvasId?: string;
   previousVersionId: string;
   committedVersionId: string;
+  committedVersion: CanvasesCanvasVersion | undefined;
 }) {
+  if (!organizationId || !canvasId || !committedVersionId) return;
+
+  stampCommittedCanvasDetailCache(queryClient, organizationId, canvasId, committedVersionId, committedVersion);
   await removeStaleVersionQueriesAfterCommit(queryClient, canvasId, previousVersionId, committedVersionId);
   await invalidatePostCommitCaches(queryClient, organizationId, canvasId);
 }
@@ -160,16 +165,14 @@ export async function executeCommitStaging({
   clearDraftSpecsAfterCommit(draftCanvasSpecsRef, activeCanvasVersionId, committedVersionId);
   setDraftCanvasSpec(null);
 
-  if (organizationId && canvasId && committedVersionId) {
-    stampCommittedCanvasDetailCache(queryClient, organizationId, canvasId, committedVersionId, committedVersion);
-    await applyPostCommitCacheUpdates({
-      queryClient,
-      organizationId,
-      canvasId,
-      previousVersionId,
-      committedVersionId,
-    });
-  }
+  await applyPostCommitCacheUpdates({
+    queryClient,
+    organizationId,
+    canvasId,
+    previousVersionId,
+    committedVersionId,
+    committedVersion,
+  });
 
   releaseCanvasUpdatedEcho?.();
   setStagingResetNonce((nonce) => nonce + 1);

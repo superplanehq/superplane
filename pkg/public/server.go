@@ -2131,7 +2131,7 @@ func webhookServerErrorTags(r *http.Request, webhook *models.Webhook, node model
 	if organizationID != "" {
 		tags["organization_id"] = organizationID
 	}
-	if deliveryID := strings.TrimSpace(r.Header.Get("X-GitHub-Delivery")); deliveryID != "" {
+	if deliveryID := strings.TrimSpace(r.Header.Get("X-GitHub-Delivery")); len(deliveryID) == 36 && uuid.Validate(deliveryID) == nil {
 		tags["github_delivery_id"] = deliveryID
 	}
 	return tags

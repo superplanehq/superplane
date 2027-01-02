@@ -206,6 +206,82 @@ func TestLoggingMiddleware_ServerErrorWithoutCauseKeepsStatusMessage(t *testing.
 	assert.Equal(t, "502", events[0].Tags["status"])
 }
 
+func TestLoggingMiddleware_OnlySendsApprovedWebhookHeadersToSentry(t *testing.T) {
+	const path = "/webhooks/test-delivery"
+	const panicValue = "webhook handler panic"
+	for _, tc := range []struct {
+		name        string
+		contentType string
+		forwarded   string
+		wantScheme  string
+		wantHeaders map[string]string
+	}{
+		{
+			name:        "normalized JSON over HTTPS",
+			contentType: "Application/JSON; profile=synthetic-json-parameter",
+			forwarded:   "https",
+			wantScheme:  "https",
+			wantHeaders: map[string]string{
+				"Host":              "example.com",
+				"Content-Type":      "application/json",
+				"X-Forwarded-Proto": "https",
+			},
+		},
+		{
+			name:        "credentials in diagnostic headers",
+			contentType: "synthetic-content-type-token",
+			forwarded:   "synthetic-forwarded-proto-token",
+			wantScheme:  "http",
+			wantHeaders: map[string]string{"Host": "example.com"},
+		},
+	} {
+		for _, failure := range []string{"500", "panic"} {
+			t.Run(tc.name+"/"+failure, func(t *testing.T) {
+				capture := sentrytest.BindHub(t)
+				logger, _ := newJSONLogger()
+				request := httptest.NewRequest(http.MethodPost, path, nil)
+				request.Header.Set("X-Webhook-Secret", "synthetic-azure-secret")
+				request.Header.Set("X-Workspace-Token", "synthetic-workspace-token")
+				request.Header.Set("Authorization", "Bearer synthetic-bearer-token")
+				request.Header.Set("Cookie", "session=synthetic-cookie-token")
+				request.Header.Set("Content-Type", tc.contentType)
+				request.Header.Set("X-Forwarded-Proto", tc.forwarded)
+				originalHeaders := request.Header.Clone()
+
+				var handled *http.Request
+				handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handled = r
+					assert.Equal(t, originalHeaders, r.Header)
+					if failure == "panic" {
+						panic(panicValue)
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+				}))
+				response := httptest.NewRecorder()
+				if failure == "panic" {
+					require.PanicsWithValue(t, panicValue, func() { handler.ServeHTTP(response, request) })
+				} else {
+					handler.ServeHTTP(response, request)
+					require.Equal(t, http.StatusInternalServerError, response.Code)
+				}
+				require.NotNil(t, handled)
+				assert.Equal(t, originalHeaders, handled.Header)
+				assert.Equal(t, originalHeaders, request.Header)
+
+				events := capture.Events()
+				require.Len(t, events, 1)
+				event := events[0]
+				require.NotNil(t, event.Request)
+				assert.Equal(t, tc.wantHeaders, event.Request.Headers)
+				assert.Equal(t, tc.wantScheme+"://example.com"+path, event.Request.URL)
+				payload, err := json.Marshal(event)
+				require.NoError(t, err)
+				assert.False(t, bytes.Contains(payload, []byte("synthetic-")), "Sentry event contains an original header value")
+			})
+		}
+	}
+}
+
 func TestLoggingMiddleware_RedactsPasswordLoginCredentials(t *testing.T) {
 	const redirect = "/invitations/test-invitation-token"
 	const form = "email=login-test%40example.com&password=test-login-password"
