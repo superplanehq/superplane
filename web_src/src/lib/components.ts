@@ -199,11 +199,11 @@ export function isFieldRequired(field: ConfigurationField, allValues: Record<str
  * Validates a single field value for form submission (includes type-specific validation)
  */
 export function validateFieldForSubmission(field: ConfigurationField, value: unknown): string[] {
-  if (isSavedNodeValue(value)) return [];
+  if (value == null || value === "" || isSavedNodeValue(value)) return [];
   const errors: string[] = [];
 
   // Add type-specific validation for form submission
-  if (field.type === "cron" && value != null && value !== "") {
+  if (field.type === "cron") {
     const cronError = validateCronExpression(String(value));
     if (cronError) {
       errors.push(cronError);
@@ -211,7 +211,7 @@ export function validateFieldForSubmission(field: ConfigurationField, value: unk
   }
 
   // Add min/max validation for number fields
-  if (field.type === "number" && value != null && value !== "") {
+  if (field.type === "number") {
     const numValue = Number(value);
     if (!isNaN(numValue) && field.typeOptions?.number) {
       const { min, max } = field.typeOptions.number;
