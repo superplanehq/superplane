@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
@@ -156,11 +155,6 @@ func (z *Zulip) Sync(ctx core.SyncContext) error {
 	}
 	if cfg.APIKey == "" {
 		return errors.New("apiKey is required")
-	}
-
-	parsed, err := url.Parse(cfg.ServerURL)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return errors.New("serverUrl must be a valid http(s) URL, e.g. https://acme.zulipchat.com")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)

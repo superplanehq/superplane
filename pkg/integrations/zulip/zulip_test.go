@@ -17,6 +17,20 @@ import (
 func Test__Zulip__Sync(t *testing.T) {
 	integration := &Zulip{}
 
+	t.Run("reject unsafe server URLs before sending credentials", func(t *testing.T) {
+		for _, server := range []string{"http://example.com", "https://user@example.com", "https://example.com/?path=other", "https://example.com/#anchor"} {
+			config := map[string]any{"serverUrl": server, "botEmail": "bot@example.com", "apiKey": "test-key"}
+			transport := &contexts.HTTPContext{}
+			err := integration.Sync(core.SyncContext{
+				HTTP:          transport,
+				Configuration: config,
+				Integration:   &contexts.IntegrationContext{Configuration: config},
+			})
+			require.ErrorContains(t, err, "serverUrl")
+			assert.Empty(t, transport.Requests)
+		}
+	})
+
 	t.Run("missing server url -> error", func(t *testing.T) {
 		err := integration.Sync(core.SyncContext{
 			Configuration: map[string]any{
@@ -71,7 +85,7 @@ func Test__Zulip__Sync(t *testing.T) {
 			},
 		})
 
-		require.ErrorContains(t, err, "serverUrl must be a valid http(s) URL")
+		require.ErrorContains(t, err, "serverUrl must be a valid HTTPS URL")
 	})
 
 	t.Run("valid credentials -> verifies bot and exposes webhook setup", func(t *testing.T) {

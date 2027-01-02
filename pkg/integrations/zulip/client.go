@@ -67,6 +67,14 @@ func NewClient(httpClient core.HTTPContext, ctx core.IntegrationContext) (*Clien
 		return nil, fmt.Errorf("serverUrl is required")
 	}
 
+	// Every API call sends the bot credentials using HTTP Basic auth.
+	baseURL := strings.TrimSpace(string(serverURL))
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" ||
+		parsed.User != nil || strings.ContainsAny(baseURL, "?#") {
+		return nil, fmt.Errorf("serverUrl must be a valid HTTPS URL without credentials, query or fragment, e.g. https://acme.zulipchat.com")
+	}
+
 	if strings.TrimSpace(string(botEmail)) == "" {
 		return nil, fmt.Errorf("botEmail is required")
 	}
@@ -76,7 +84,7 @@ func NewClient(httpClient core.HTTPContext, ctx core.IntegrationContext) (*Clien
 	}
 
 	return &Client{
-		ServerURL: strings.TrimRight(strings.TrimSpace(string(serverURL)), "/"),
+		ServerURL: strings.TrimRight(baseURL, "/"),
 		BotEmail:  strings.TrimSpace(string(botEmail)),
 		APIKey:    strings.TrimSpace(string(apiKey)),
 		http:      httpClient,
