@@ -3,7 +3,6 @@ package public
 import (
 	"encoding/json"
 	"errors"
-	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -19,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -31,29 +31,34 @@ const (
 )
 
 func Test__HandleWebhook_ServerErrorCapturesCause(t *testing.T) {
+	const githubDeliveryID = "e4d8f1a0-6b35-11ef-a628-6d5c7810a21b"
+	const deliveryCredential = "synthetic-delivery-credential-123456"
 	testCases := []struct {
-		name       string
-		nodeType   string
-		status     int
-		deliveryID string
+		name           string
+		nodeType       string
+		status         int
+		deliveryHeader string
+		wantDeliveryID string
 	}{
 		{
-			name:       "trigger returns 500",
-			nodeType:   models.NodeTypeTrigger,
-			status:     http.StatusInternalServerError,
-			deliveryID: "delivery-500",
+			name:           "trigger returns 500 with a GitHub delivery ID",
+			nodeType:       models.NodeTypeTrigger,
+			status:         http.StatusInternalServerError,
+			deliveryHeader: githubDeliveryID,
+			wantDeliveryID: githubDeliveryID,
 		},
 		{
-			name:     "action returns 502",
-			nodeType: models.NodeTypeComponent,
-			status:   http.StatusBadGateway,
+			name:           "action returns 502 with a credential in the delivery header",
+			nodeType:       models.NodeTypeComponent,
+			status:         http.StatusBadGateway,
+			deliveryHeader: deliveryCredential,
 		},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			transport := sentrytest.BindHub(t)
-			response, ids := postFailingWebhook(t, testCase.nodeType, testCase.status, testCase.deliveryID)
+			response, ids := postFailingWebhook(t, testCase.nodeType, testCase.status, testCase.deliveryHeader)
 
 			require.Equal(t, testCase.status, response.Code)
 			assert.Contains(t, response.Body.String(), webhookSentryCause)
@@ -68,15 +73,16 @@ func Test__HandleWebhook_ServerErrorCapturesCause(t *testing.T) {
 			assert.Equal(t, ids.canvasID, event.Tags["canvas_id"])
 			assert.Equal(t, ids.organizationID, event.Tags["organization_id"])
 			assert.Equal(t, strconv.Itoa(testCase.status), event.Tags["status"])
-			if testCase.deliveryID == "" {
-				_, hasDelivery := event.Tags["github_delivery_id"]
-				assert.False(t, hasDelivery)
+			if testCase.wantDeliveryID == "" {
+				assert.NotContains(t, event.Tags, "github_delivery_id")
 			} else {
-				assert.Equal(t, testCase.deliveryID, event.Tags["github_delivery_id"])
+				assert.Equal(t, testCase.wantDeliveryID, event.Tags["github_delivery_id"])
 			}
 
 			encoded, err := json.Marshal(event)
 			require.NoError(t, err)
+			assert.Contains(t, string(encoded), webhookSentryCause)
+			assert.NotContains(t, string(encoded), deliveryCredential)
 			assert.NotContains(t, string(encoded), webhookSentrySecret)
 			assert.NotContains(t, string(encoded), webhookSentryAuthorization)
 			assertEventOmitsWebhookBody(t, event, encoded)

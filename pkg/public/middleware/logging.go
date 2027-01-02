@@ -3,6 +3,7 @@ package middleware
 import (
 	"bufio"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -305,14 +306,9 @@ func requestForSentry(r *http.Request) *http.Request {
 		path == "/auth/magic-code/verify" ||
 		isSignInCallback(path)
 	isIntegrationCallback := isIntegrationEventCallback(path)
-	isForge := isForgeCallback(path)
-	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
-		return r
-	}
 
 	clone := r.Clone(r.Context())
-	// Referrer URLs can contain credentials in paths and redirect parameters.
-	clone.Header.Del("Referer")
+	clone.Header = sentryRequestHeaders(r.Header)
 	if redactPath {
 		clone.URL.Path = redactedPath
 		clone.URL.RawPath = ""
@@ -321,22 +317,29 @@ func requestForSentry(r *http.Request) *http.Request {
 		clone.URL.RawQuery = ""
 		clone.URL.ForceQuery = false
 	}
-	if isMCPCallback {
-		clone.Header.Del("Authorization")
-		clone.Header.Del("Cookie")
-	}
 	if isIntegrationCallback {
 		query := clone.URL.Query()
 		query.Del("token")
 		clone.URL.RawQuery = query.Encode()
 	}
-	if isForge {
-		clone.Header.Del("X-Forge-OAuth-System")
-	}
 	if redactPath || redactQuery || isIntegrationCallback {
 		clone.RequestURI = clone.URL.RequestURI()
 	}
 	return clone
+}
+
+func sentryRequestHeaders(original http.Header) http.Header {
+	// A workspace can use any header name for credentials. Emit only fixed values.
+	headers := make(http.Header)
+	const jsonMediaType = "application/json"
+	if mediaType, _, err := mime.ParseMediaType(original.Get("Content-Type")); err == nil && mediaType == jsonMediaType {
+		headers.Set("Content-Type", jsonMediaType)
+	}
+	// Sentry uses this value to infer the request URL scheme.
+	if original.Get("X-Forwarded-Proto") == "https" {
+		headers.Set("X-Forwarded-Proto", "https")
+	}
+	return headers
 }
 
 func hasIntegrationOAuthQuery(r *http.Request) bool {
@@ -374,16 +377,6 @@ func isIntegrationEventCallback(path string) bool {
 		strings.HasSuffix(rest, "/artifact-push-events") ||
 		strings.HasSuffix(rest, "/artifact-analysis-events") ||
 		strings.HasSuffix(rest, "/pubsub-events"))
-}
-
-func isForgeCallback(path string) bool {
-	_, action, _ := strings.Cut(path, "/bitbucket/forge/")
-	switch action {
-	case "lifecycle", "events", "scheduled", "bootstrap", "uninstall":
-		return true
-	default:
-		return false
-	}
 }
 
 func requestWithoutBody(r *http.Request) *http.Request {
