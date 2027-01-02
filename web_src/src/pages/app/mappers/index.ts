@@ -175,6 +175,11 @@ import {
   eventStateRegistry as teamsEventStateRegistry,
 } from "./teams";
 import {
+  componentMappers as telegramComponentMappers,
+  triggerRenderers as telegramTriggerRenderers,
+  eventStateRegistry as telegramEventStateRegistry,
+} from "./telegram";
+import {
   componentMappers as openaiComponentMappers,
   triggerRenderers as openaiTriggerRenderers,
   eventStateRegistry as openaiEventStateRegistry,
@@ -360,6 +365,7 @@ const appMappers: Record<string, Record<string, ComponentBaseMapper>> = {
   discord: discordComponentMappers,
   octopus: octopusComponentMappers,
   teams: teamsComponentMappers,
+  telegram: telegramComponentMappers,
   openai: openaiComponentMappers,
   circleci: circleCIComponentMappers,
   claude: claudeComponentMappers,
@@ -409,6 +415,7 @@ const appTriggerRenderers: Record<string, Record<string, TriggerRenderer>> = {
   discord: discordTriggerRenderers,
   octopus: octopusTriggerRenderers,
   teams: teamsTriggerRenderers,
+  telegram: telegramTriggerRenderers,
   openai: openaiTriggerRenderers,
   circleci: circleCITriggerRenderers,
   claude: claudeTriggerRenderers,
@@ -448,6 +455,7 @@ const appEventStateRegistries: Record<string, Record<string, EventStateRegistry>
   render: renderEventStateRegistry,
   discord: discordEventStateRegistry,
   teams: teamsEventStateRegistry,
+  telegram: telegramEventStateRegistry,
   rootly: rootlyEventStateRegistry,
   incident: incidentEventStateRegistry,
   newrelic: newrelicEventStateRegistry,

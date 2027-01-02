@@ -1,0 +1,11 @@
+{
+  "data": {
+    "messageId": 6789,
+    "chatId": -1001234567890,
+    "chatType": "channel",
+    "text": "Deployment finished: v1.4.2",
+    "timestamp": 1767240000
+  },
+  "timestamp": "2027-01-01T12:00:00Z",
+  "type": "telegram.message.sent"
+}

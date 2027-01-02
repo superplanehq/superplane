@@ -1,0 +1,138 @@
+---
+title: "Telegram"
+---
+
+Send messages and react to events via Telegram bots
+
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## Triggers
+
+<CardGrid>
+  <LinkCard title="Message Received" href="#message-received" description="Start a workflow when the bot receives a message" />
+</CardGrid>
+
+## Actions
+
+<CardGrid>
+  <LinkCard title="Send Message" href="#send-message" description="Send a text message to a Telegram chat" />
+</CardGrid>
+
+## Instructions
+
+## Setup
+
+1. **Create a Telegram bot**:
+   - In Telegram, open @BotFather and send /newbot. Follow the prompts to choose a name and a username.
+   - Copy the bot token BotFather gives you into the field below.
+
+2. **Receive messages in groups** (optional):
+   - By default bots only see commands and mentions in groups. To receive all messages, send /setprivacy to @BotFather, select your bot, and choose Disable.
+   - If the bot was already in a group before disabling privacy mode, remove it and add it again for the change to take effect.
+
+3. **Find the target chat ID**:
+   - For a user, message @userinfobot (or any bot that reports chat IDs).
+   - For a group, add the bot to the group and forward a message to @userinfobot, or use getChat.
+   - Channel posts use the channel's numeric ID, often prefixed with -100.
+
+The integration registers its webhook automatically when you save it; Telegram then delivers message updates to SuperPlane.
+
+<a id="message-received"></a>
+
+## Message Received
+
+**Trigger key:** `telegram.onMessageReceived`
+
+The Message Received trigger starts a workflow execution when a message is sent to a chat the bot can see. The bot receives group messages when privacy mode is disabled, plus all direct messages and channel posts.
+
+### Use Cases
+
+- **Chat-driven intake**: Start workflows from commands like `/task ...` sent to the bot
+- **Triage**: Route messages from a specific support group into an approval flow
+- **Broadcast reactions**: React to posts in a channel the bot administers
+
+### Setup
+
+1. Create a bot with @BotFather and save the Telegram integration with its token.
+2. To receive group messages (not just commands and mentions), disable privacy mode: send /setprivacy to @BotFather, select your bot, and choose Disable. If the bot was already in the group, remove and re-add it.
+3. Add this trigger to your canvas and optionally filter it by chat ID or text prefix.
+
+### Event Data
+
+Each event includes:
+- **messageId**: Telegram message ID
+- **chatId**: Numeric ID of the chat the message was sent to
+- **chatType**: Chat type: `private`, `group`, `supergroup`, or `channel`
+- **chatTitle**: Chat title, for groups and channels
+- **senderId**: Numeric ID of the sender
+- **senderFirstName**: First name of the sender
+- **senderUsername**: Username of the sender, when set
+- **text**: Message text
+- **timestamp**: Unix timestamp of the message
+
+### Example Data
+
+```json
+{
+  "data": {
+    "chatId": 555000111,
+    "chatTitle": "",
+    "chatType": "private",
+    "messageId": 42,
+    "senderFirstName": "Iago",
+    "senderId": 555000111,
+    "senderUsername": "iago",
+    "text": "/task deploy the staging environment",
+    "timestamp": 1767243600
+  },
+  "timestamp": "2027-01-01T13:00:00Z",
+  "type": "telegram.message.received"
+}
+```
+
+<a id="send-message"></a>
+
+## Send Message
+
+**Component key:** `telegram.sendMessage`
+
+The Send Message component sends a text message to a Telegram chat through a Telegram bot.
+
+### Use Cases
+
+- **Alerts**: Send operational alerts to a group or channel when a workflow detects a problem
+- **Notifications**: Notify a chat about deployment or incident status
+- **Bot interactions**: Send automated responses or follow-up messages to users
+
+### Configuration
+
+- **Chat ID**: Target chat (user, group, or channel). Message @userinfobot on Telegram to find a chat ID; group and channel IDs are often negative (channels use the -100 prefix).
+- **Text**: Message text to send, up to `4096` characters
+- **Parse Mode**: Optional formatting mode: `None`, `MarkdownV2`, or `HTML`
+- **Disable Link Preview**: Hide the link preview when the text contains URLs
+
+### Output
+
+Returns the message ID, chat ID, chat type, sent text, and timestamp.
+
+### Notes
+
+- The bot must be a member of the target chat and have permission to post there.
+- With `MarkdownV2` or `HTML`, malformed markup makes the Telegram API reject the message; the API error is surfaced on the action.
+
+### Example Output
+
+```json
+{
+  "data": {
+    "chatId": -1001234567890,
+    "chatType": "channel",
+    "messageId": 6789,
+    "text": "Deployment finished: v1.4.2",
+    "timestamp": 1767240000
+  },
+  "timestamp": "2027-01-01T12:00:00Z",
+  "type": "telegram.message.sent"
+}
+```
+

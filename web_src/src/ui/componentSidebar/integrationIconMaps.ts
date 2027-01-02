@@ -77,6 +77,7 @@ import stripeIcon from "@/assets/icons/integrations/stripe.svg";
 import supabaseIcon from "@/assets/icons/integrations/supabase.svg";
 import launchdarklyIcon from "@/assets/icons/integrations/launchdarkly.svg";
 import teamsIcon from "@/assets/icons/integrations/teams.svg";
+import telegramIcon from "@/assets/icons/integrations/telegram.svg";
 import ociIcon from "@/assets/icons/integrations/oci.svg";
 import vercelIcon from "@/assets/icons/integrations/vercel.svg";
 import graphqlIcon from "@/assets/icons/graphql.svg";
@@ -142,6 +143,7 @@ export const INTEGRATION_APP_LOGO_MAP: Record<string, string> = {
   supabase: supabaseIcon,
   launchdarkly: launchdarklyIcon,
   teams: teamsIcon,
+  telegram: telegramIcon,
   elastic: elasticIcon,
   oci: ociIcon,
   vercel: vercelIcon,
@@ -202,6 +204,7 @@ export const APP_LOGO_MAP: Record<string, string | Record<string, string>> = {
   supabase: supabaseIcon,
   launchdarkly: launchdarklyIcon,
   teams: teamsIcon,
+  telegram: telegramIcon,
   azure: azureIcon,
   graphql: graphqlIcon,
   aws: {
