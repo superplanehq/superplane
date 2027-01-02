@@ -52,4 +52,5 @@ import (
 	_ "github.com/superplanehq/superplane/pkg/integrations/smtp"
 	_ "github.com/superplanehq/superplane/pkg/integrations/statuspage"
 	_ "github.com/superplanehq/superplane/pkg/integrations/teams"
+	_ "github.com/superplanehq/superplane/pkg/integrations/zulip"
 )

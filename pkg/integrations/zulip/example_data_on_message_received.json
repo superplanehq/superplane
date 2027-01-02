@@ -1,0 +1,14 @@
+{
+  "data": {
+    "id": 112,
+    "senderEmail": "iago@zulip.com",
+    "senderFullName": "Iago",
+    "stream": "Verona",
+    "topic": "Verona2",
+    "text": "@**Outgoing webhook test** Zulip is the world's most productive group chat!",
+    "timestamp": 1527876931,
+    "trigger": "mention"
+  },
+  "timestamp": "2027-01-02T12:05:00Z",
+  "type": "zulip.message.received"
+}

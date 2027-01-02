@@ -1,0 +1,134 @@
+---
+title: "Zulip"
+---
+
+Send and receive Zulip messages
+
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## Triggers
+
+<CardGrid>
+  <LinkCard title="Message Received" href="#message-received" description="Start a workflow when a Zulip message mentions the bot" />
+</CardGrid>
+
+## Actions
+
+<CardGrid>
+  <LinkCard title="Send Message" href="#send-message" description="Send a message to a Zulip stream or user" />
+</CardGrid>
+
+## Instructions
+
+## Setup
+
+1. **Create a Zulip bot**:
+   - In Zulip, open **Personal settings → Bots** and add a new bot (or use an existing one).
+   - The bot's email address and API key (found in its zuliprc file) let SuperPlane send messages through the Zulip REST API.
+
+2. **Configure the connection**:
+   - Paste the bot's email address and API key below.
+
+3. **Enable the Message Received trigger** (optional):
+   - In Zulip, add a new bot with **Bot type** set to **Outgoing webhook** and set the **Endpoint URL** to the SuperPlane webhook URL shown after you save this integration.
+   - Choose the **JSON** payload format.
+   - Copy the bot's **token** from its zuliprc file and paste it into the **Webhook Token** field below. The trigger uses it to authenticate incoming webhook requests.
+
+<a id="message-received"></a>
+
+## Message Received
+
+**Trigger key:** `zulip.onMessageReceived`
+
+The Message Received trigger starts a workflow execution when a Zulip message mentions the bot or is sent to it as a direct message, through a Zulip outgoing webhook.
+
+### Use Cases
+
+- **Chat-driven intake**: Start workflows from messages that mention the bot
+- **Triage**: Route support questions to the right team
+- **Automation**: React to bot mentions in project streams
+
+### Setup
+
+1. Save the Zulip integration and copy the webhook URL shown in SuperPlane.
+2. In Zulip, create an outgoing webhook bot (**Personal settings → Bots → Add a new bot**, bot type **Outgoing webhook**) with that URL as the **Endpoint URL** and the **JSON** payload format.
+3. Paste the bot's token (from its zuliprc file) into the integration's **Webhook Token** field.
+
+### Event Data
+
+Each event includes:
+- **id**: Zulip message ID
+- **senderEmail**: Email address of the sender
+- **senderFullName**: Full name of the sender
+- **stream**: Stream (channel) name, for channel messages
+- **topic**: Topic name, for channel messages
+- **text**: Message text (Zulip-flavored markdown)
+- **timestamp**: Unix timestamp of the message
+- **trigger**: What triggered the webhook (`mention` or `direct_message`)
+
+### Example Data
+
+```json
+{
+  "data": {
+    "id": 112,
+    "senderEmail": "iago@zulip.com",
+    "senderFullName": "Iago",
+    "stream": "Verona",
+    "text": "@**Outgoing webhook test** Zulip is the world's most productive group chat!",
+    "timestamp": 1527876931,
+    "topic": "Verona2",
+    "trigger": "mention"
+  },
+  "timestamp": "2027-01-02T12:05:00Z",
+  "type": "zulip.message.received"
+}
+```
+
+<a id="send-message"></a>
+
+## Send Message
+
+**Component key:** `zulip.sendMessage`
+
+The Send Message component sends a message to a Zulip stream topic or as a direct message.
+
+### Use Cases
+
+- **Alerts**: Send operational alerts to a team stream
+- **Notifications**: Notify a topic about workflow events
+- **Direct messages**: Reach individual users or small groups
+
+### Configuration
+
+- **Message Type**: `Stream` (a stream topic) or `Direct Message`
+- **Stream**: Stream (channel) name or ID, used when the message type is `Stream`
+- **Topic**: Topic name within the stream, used when the message type is `Stream`
+- **Recipients**: User email addresses or user IDs, used when the message type is `Direct Message`
+- **Message**: Message text. Zulip-flavored markdown is supported.
+
+### Output
+
+Returns the message ID, the destination, and the sent text.
+
+### Notes
+
+- The bot user must be able to post in the target stream or direct-message the recipients.
+- Recipient lists may contain email addresses or user IDs, but not both.
+
+### Example Output
+
+```json
+{
+  "data": {
+    "messageId": 113,
+    "messageType": "stream",
+    "stream": "Verona",
+    "text": "Hello from SuperPlane",
+    "topic": "Verona2"
+  },
+  "timestamp": "2027-01-02T12:00:00Z",
+  "type": "zulip.message.sent"
+}
+```
+
