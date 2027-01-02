@@ -1,6 +1,7 @@
 package digitalocean
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -80,7 +81,7 @@ func Test__GetApp__Setup(t *testing.T) {
 func Test__GetApp__Execute(t *testing.T) {
 	component := &GetApp{}
 
-	t.Run("successful fetch -> emits app data", func(t *testing.T) {
+	t.Run("successful fetch -> emits app data without environment values", func(t *testing.T) {
 		httpContext := &contexts.HTTPContext{
 			Responses: []*http.Response{
 				{
@@ -90,7 +91,11 @@ func Test__GetApp__Execute(t *testing.T) {
 							"id": "6d8abe1c-7cc5-4db3-b1aa-d9cdd1c127e7",
 							"spec": {
 								"name": "my-app",
-								"region": "nyc"
+								"region": "nyc",
+								"services": [{"name": "web", "instance_count": 9007199254740993, "envs": [{"key": "SERVICE_VAR", "scope": "RUN_TIME", "type": "GENERAL", "value": "dummy-env-value-app-service"}]}],
+								"workers": [{"name": "worker", "envs": [{"key": "WORKER_VAR", "scope": "RUN_TIME", "type": "SECRET", "value": "dummy-env-value-app-worker"}]}],
+								"jobs": [{"name": "job", "envs": [{"key": "JOB_VAR", "scope": "RUN_TIME", "type": "GENERAL", "value": "dummy-env-value-app-job"}]}],
+								"static_sites": [{"name": "site", "envs": [{"key": "SITE_VAR", "scope": "BUILD_TIME", "type": "SECRET", "value": "dummy-env-value-app-site"}]}]
 							},
 							"default_ingress": "https://my-app-b6v8c.ondigitalocean.app",
 							"live_url": "https://my-app-b6v8c.ondigitalocean.app",
@@ -106,7 +111,28 @@ func Test__GetApp__Execute(t *testing.T) {
 							"active_deployment": {
 								"id": "deployment-123",
 								"phase": "ACTIVE",
-								"created_at": "2026-03-20T10:00:00Z"
+								"created_at": "2026-03-20T10:00:00Z",
+								"spec": {
+									"name": "my-app",
+									"services": [{"name": "web", "envs": [{"key": "SERVICE_VAR", "scope": "RUN_TIME", "type": "GENERAL", "value": "dummy-env-value-active-service"}]}],
+									"workers": [{"name": "worker", "envs": [{"key": "WORKER_VAR", "scope": "RUN_TIME", "type": "SECRET", "value": "dummy-env-value-active-worker"}]}],
+									"jobs": [{"name": "job", "envs": [{"key": "JOB_VAR", "scope": "RUN_TIME", "type": "GENERAL", "value": "dummy-env-value-active-job"}]}],
+									"static_sites": [{"name": "site", "envs": [{"key": "SITE_VAR", "scope": "BUILD_TIME", "type": "SECRET", "value": "dummy-env-value-active-site"}]}]
+								}
+							},
+							"in_progress_deployment": {
+								"id": "deployment-456",
+								"phase": "BUILDING",
+								"spec": {
+									"name": "my-app",
+									"services": [{"name": "web", "envs": [{"key": "SERVICE_VAR", "scope": "RUN_TIME", "type": "GENERAL", "value": "dummy-env-value-progress-service"}]}],
+									"workers": [{"name": "worker", "envs": [{"key": "WORKER_VAR", "scope": "RUN_TIME", "type": "SECRET", "value": "dummy-env-value-progress-worker"}]}],
+									"jobs": [{"name": "job", "envs": [{"key": "JOB_VAR", "scope": "RUN_TIME", "type": "GENERAL", "value": "dummy-env-value-progress-job"}]}],
+									"static_sites": [{"name": "site", "envs": [{"key": "SITE_VAR", "scope": "BUILD_TIME", "type": "SECRET", "value": "dummy-env-value-progress-site"}]}]
+								}
+							},
+							"pending_deployment": {
+								"id": "deployment-789"
 							}
 						}
 					}`)),
@@ -136,6 +162,59 @@ func Test__GetApp__Execute(t *testing.T) {
 		require.Equal(t, "default", executionState.Channel)
 		require.Equal(t, "digitalocean.app.fetched", executionState.Type)
 		require.Len(t, executionState.Payloads, 1)
+
+		payload, err := json.Marshal(executionState.Payloads[0])
+		require.NoError(t, err)
+		require.NotContains(t, string(payload), "dummy-env-value-")
+
+		type deploymentOutput struct {
+			ID    string                     `json:"id"`
+			Phase string                     `json:"phase"`
+			Spec  map[string]json.RawMessage `json:"spec"`
+		}
+		var event struct {
+			Data struct {
+				ID                   string                     `json:"id"`
+				Spec                 map[string]json.RawMessage `json:"spec"`
+				ActiveDeployment     deploymentOutput           `json:"active_deployment"`
+				InProgressDeployment deploymentOutput           `json:"in_progress_deployment"`
+				PendingDeployment    deploymentOutput           `json:"pending_deployment"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(payload, &event))
+		output := event.Data
+		require.Equal(t, "6d8abe1c-7cc5-4db3-b1aa-d9cdd1c127e7", output.ID)
+		require.Equal(t, "deployment-123", output.ActiveDeployment.ID)
+		require.Equal(t, "ACTIVE", output.ActiveDeployment.Phase)
+		require.Equal(t, "deployment-456", output.InProgressDeployment.ID)
+		require.Equal(t, "BUILDING", output.InProgressDeployment.Phase)
+		require.Equal(t, "deployment-789", output.PendingDeployment.ID)
+		for path, spec := range map[string]map[string]json.RawMessage{
+			"spec":                        output.Spec,
+			"active_deployment.spec":      output.ActiveDeployment.Spec,
+			"in_progress_deployment.spec": output.InProgressDeployment.Spec,
+		} {
+			require.Equal(t, `"my-app"`, string(spec["name"]), path)
+			for _, variable := range []struct{ component, key, scope, kind string }{
+				{"services", "SERVICE_VAR", "RUN_TIME", "GENERAL"},
+				{"workers", "WORKER_VAR", "RUN_TIME", "SECRET"},
+				{"jobs", "JOB_VAR", "RUN_TIME", "GENERAL"},
+				{"static_sites", "SITE_VAR", "BUILD_TIME", "SECRET"},
+			} {
+				var components []struct {
+					Envs []map[string]any `json:"envs"`
+				}
+				require.NoError(t, json.Unmarshal(spec[variable.component], &components), "%s.%s", path, variable.component)
+				require.Len(t, components, 1, "%s.%s", path, variable.component)
+				require.Equal(t, []map[string]any{{"key": variable.key, "scope": variable.scope, "type": variable.kind}}, components[0].Envs, "%s.%s", path, variable.component)
+			}
+		}
+		var services []struct {
+			InstanceCount json.Number `json:"instance_count"`
+		}
+		require.NoError(t, json.Unmarshal(output.Spec["services"], &services))
+		require.Len(t, services, 1)
+		require.Equal(t, json.Number("9007199254740993"), services[0].InstanceCount)
 
 		// Verify request
 		require.Len(t, httpContext.Requests, 1)

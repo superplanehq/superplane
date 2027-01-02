@@ -1589,13 +1589,16 @@ The Get App component retrieves detailed information about a specific DigitalOce
 
 Returns the app object including:
 - **id**: The unique app ID
-- **name**: The app name
+- **spec.name**: The app name
 - **default_ingress**: The default ingress URL
 - **live_url**: The live URL for the app
 - **region**: The region where the app is deployed
 - **active_deployment**: Information about the active deployment
 - **in_progress_deployment**: Information about any in-progress deployment
-- **spec**: Complete app specification including services, workers, jobs, static sites, databases, and configuration
+- **spec**: App specification with services, workers, jobs, static sites, databases, and configuration
+
+The output omits environment variable values from the app and deployment specifications.
+It keeps each variable's name, scope, and type when present.
 
 ### Notes
 
