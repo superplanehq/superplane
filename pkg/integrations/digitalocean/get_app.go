@@ -1,6 +1,8 @@
 package digitalocean
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -47,13 +49,16 @@ func (g *GetApp) Documentation() string {
 
 Returns the app object including:
 - **id**: The unique app ID
-- **name**: The app name
+- **spec.name**: The app name
 - **default_ingress**: The default ingress URL
 - **live_url**: The live URL for the app
 - **region**: The region where the app is deployed
 - **active_deployment**: Information about the active deployment
 - **in_progress_deployment**: Information about any in-progress deployment
-- **spec**: Complete app specification including services, workers, jobs, static sites, databases, and configuration
+- **spec**: App specification with services, workers, jobs, static sites, databases, and configuration
+
+The output omits environment variable values from the app and deployment specifications.
+It keeps each variable's name, scope, and type when present.
 
 ## Notes
 
@@ -129,11 +134,53 @@ func (g *GetApp) Execute(ctx core.ExecutionContext) error {
 		return fmt.Errorf("failed to get app: %v", err)
 	}
 
+	output, err := sanitizedAppOutput(app)
+	if err != nil {
+		return err
+	}
+
 	return ctx.ExecutionState.Emit(
 		core.DefaultOutputChannel.Name,
 		"digitalocean.app.fetched",
-		[]any{app},
+		[]any{output},
 	)
+}
+
+func sanitizedAppOutput(app *App) (map[string]any, error) {
+	// Keep the provider model intact for operations that write the spec back.
+	encoded, err := json.Marshal(app)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode app output: %w", err)
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.UseNumber()
+	var output map[string]any
+	if err := decoder.Decode(&output); err != nil {
+		return nil, fmt.Errorf("failed to decode app output: %w", err)
+	}
+	removeAppEnvValues(output)
+	return output, nil
+}
+
+func removeAppEnvValues(node any) {
+	switch node := node.(type) {
+	case map[string]any:
+		if envs, ok := node["envs"].([]any); ok {
+			for _, env := range envs {
+				if variable, ok := env.(map[string]any); ok {
+					delete(variable, "value")
+				}
+			}
+		}
+		for _, child := range node {
+			removeAppEnvValues(child)
+		}
+	case []any:
+		for _, child := range node {
+			removeAppEnvValues(child)
+		}
+	}
 }
 
 func (g *GetApp) Cancel(ctx core.ExecutionContext) error {

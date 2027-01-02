@@ -10,6 +10,11 @@ export function isSavedNodeValue(value: unknown): boolean {
   return isRecord(value) && typeof value[keepMarkerKey] === "string";
 }
 
+function nestedFieldSchema(field: ConfigurationField | undefined) {
+  const options = field?.typeOptions;
+  return options?.object?.schema ?? options?.list?.itemDefinition?.schema;
+}
+
 export function omitCopiedNodeSettings(node: SuperplaneComponentsNode, fields?: ConfigurationField[]) {
   if (isSavedNodeValue(node.configuration)) {
     return { node: { ...node, configuration: undefined }, omitted: "configuration" as const };
@@ -31,7 +36,7 @@ export function omitCopiedNodeSettings(node: SuperplaneComponentsNode, fields?: 
         omitted = "sensitive";
         continue;
       }
-      const next = strip(child, field?.typeOptions?.object?.schema ?? field?.typeOptions?.list?.itemDefinition?.schema);
+      const next = strip(child, nestedFieldSchema(field));
       if (next !== undefined) result[key] = next;
     }
     return result;
