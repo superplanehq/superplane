@@ -25,7 +25,6 @@ type APIError struct {
 	StatusCode  int
 	ErrorCode   int
 	Description string
-	Body        string
 }
 
 func (e *APIError) Error() string {
@@ -33,7 +32,7 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("Telegram API error (%d): %s", e.ErrorCode, e.Description)
 	}
 
-	return fmt.Sprintf("Telegram API request failed with status %d: %s", e.StatusCode, e.Body)
+	return fmt.Sprintf("Telegram API request failed with status %d", e.StatusCode)
 }
 
 // NewClient builds a Telegram API client from the integration's configuration.
@@ -175,29 +174,29 @@ func (c *Client) doRequest(method, endpoint string, body []byte) ([]byte, error)
 		reader = bytes.NewReader(body)
 	}
 
+	// Transport errors can include the full URL, which contains the bot token.
 	req, err := http.NewRequest(method, url, reader)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request for Telegram %s", strings.TrimPrefix(endpoint, "/"))
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("failed to send request for Telegram %s", strings.TrimPrefix(endpoint, "/"))
 	}
 	defer resp.Body.Close()
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, fmt.Errorf("failed to read response for Telegram %s", strings.TrimPrefix(endpoint, "/"))
 	}
 
 	envelope := apiResponse{}
 	if err := json.Unmarshal(responseBody, &envelope); err != nil {
 		return nil, &APIError{
 			StatusCode: resp.StatusCode,
-			Body:       strings.TrimSpace(string(responseBody)),
 		}
 	}
 
@@ -205,8 +204,7 @@ func (c *Client) doRequest(method, endpoint string, body []byte) ([]byte, error)
 		return nil, &APIError{
 			StatusCode:  resp.StatusCode,
 			ErrorCode:   envelope.ErrorCode,
-			Description: strings.TrimSpace(envelope.Description),
-			Body:        strings.TrimSpace(string(responseBody)),
+			Description: strings.ReplaceAll(strings.TrimSpace(envelope.Description), c.BotToken, "[redacted]"),
 		}
 	}
 

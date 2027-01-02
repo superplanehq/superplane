@@ -29,6 +29,34 @@ func Test__Telegram__Sync(t *testing.T) {
 		require.ErrorContains(t, err, "botToken is required")
 	})
 
+	t.Run("transport failure omits the bot token from the error", func(t *testing.T) {
+		const token = "test-bot-token"
+		cfg := map[string]any{"botToken": token}
+		err := integration.Sync(core.SyncContext{
+			HTTP:          &contexts.HTTPContext{ResponsesByPath: map[string][]*http.Response{}},
+			Configuration: cfg,
+			Integration:   &contexts.IntegrationContext{Configuration: cfg},
+		})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), token)
+	})
+
+	t.Run("error responses omit the bot token", func(t *testing.T) {
+		for _, body := range []string{"bad gateway /bottest-token/getMe", `{"ok":false,"error_code":401,"description":"invalid test-token"}`} {
+			cfg := map[string]any{"botToken": "test-token"}
+			err := integration.Sync(core.SyncContext{
+				HTTP: &contexts.HTTPContext{Responses: []*http.Response{{
+					StatusCode: http.StatusUnauthorized,
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}}},
+				Configuration: cfg,
+				Integration:   &contexts.IntegrationContext{Configuration: cfg},
+			})
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "test-token")
+		}
+	})
+
 	t.Run("invalid bot token -> error", func(t *testing.T) {
 		httpCtx := &contexts.HTTPContext{
 			Responses: []*http.Response{
