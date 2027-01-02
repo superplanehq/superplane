@@ -12,7 +12,7 @@ Any contributions to SuperPlane must only contain code that can legally be
 contributed to SuperPlane, and which the SuperPlane project can distribute
 under its license.
 
-Prior to contributing to SuperPlane please read the [Developer's Certificate of Origin](/docs/legal/developer_certificate_of_origin.txt)
+Prior to contributing to SuperPlane please read the [Developer's Certificate of Origin](../legal/developer_certificate_of_origin.txt)
 and sign-off all commits with the `--signoff` option provided by `git commit`.
 
 For example:
@@ -53,7 +53,7 @@ git commit -s in the terminal.
 
 ### Automatic verification of DCO
 
-When you open a Pull-Request, the [Github DCO App](https://github.com/apps/dco) will automatically
+When you open a Pull-Request, the [GitHub DCO App](https://github.com/apps/dco) will automatically
 check every commit in your pull request.
 
 ### Fixing commits that don't have a signed-off message
